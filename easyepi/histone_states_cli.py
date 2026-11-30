@@ -191,8 +191,8 @@ def run_histone_states(args) -> int:
                     "note": "bedGraph folded per bin; every overlapped bin is on",
                 }
             else:
-                track, info = hs.poisson_threshold(values,
-                                                   cutoffs=tuple(args.poisson_cutoff))
+                track, info = hs.poisson_threshold(
+                    values, cutoffs=tuple(args.poisson_cutoff))
                 binarise_info[name] = {"mode": "poisson", **info,
                                        "n_on": int(track.sum())}
         binarised.append(track)

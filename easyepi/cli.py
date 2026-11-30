@@ -996,8 +996,13 @@ def build_parser() -> argparse.ArgumentParser:
                        help="number of chromatin states to learn (default 6)")
     p_hs.add_argument("--binarize", choices=["poisson", "peaks"], default="poisson",
                       help="how marks become presence calls: poisson (thresholded bedGraph values) or peaks (BED: one bin per interval at --binarize-anchor, matching ChromHMM BinarizeBed; bedGraph: every overlapped bin); default poisson")
-    p_hs.add_argument("--poisson-cutoff", type=float, nargs="+", default=[0.99],
-                      help="one Poisson tail probability per mark, or a single value reused for all marks (default 0.99)",
+    p_hs.add_argument("--poisson-cutoff", type=float, nargs="+", default=[0.0001],
+                      help="Poisson TAIL probability per mark (a single value is reused "
+                           "for all marks). A bin is on when its signal exceeds the "
+                           "smallest integer whose Poisson CDF under the mark's mean "
+                           "reaches 1 minus this value, so this is the fraction of bins "
+                           "left on. ChromHMM's -p defaults to 0.0001; values above 0.5 "
+                           "are rejected",
                       dest="poisson_cutoff")
     p_hs.add_argument("--max-iter", type=int, default=200, dest="max_iter",
                       help="EM iteration cap for the state model (default 200)")

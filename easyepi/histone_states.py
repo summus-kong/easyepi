@@ -51,6 +51,8 @@ import json
 from pathlib import Path
 from typing import Any, Sequence
 
+import math
+
 import numpy as np
 
 from .core.io import _require
@@ -58,24 +60,65 @@ from .core.io import _require
 # ---------------------------------------------------------------------------
 # 1. Binarise
 # ---------------------------------------------------------------------------
-def poisson_threshold(values: np.ndarray, cutoffs: Sequence[float] = (0.5, 0.99)) -> tuple[np.ndarray, dict]:
-    """ChromHMM's default binarisation: a Poisson background per mark.
+def poisson_threshold(values, cutoffs=(0.0001,), count_thresh=0.0, contain=True):
+    """ChromHMM's Poisson binarisation, ported from the authors' source.
 
-    ``values`` is the per-bin signal for one mark. The cutoff is chosen so that a
-    Poisson variable with the observed mean exceeds it with probability
-    ``1 - max(cutoffs)``, matching ChromHMM's ``-c`` semantics.
+    ``-p poissonthresh`` is a **tail probability**, default 0.0001: the cutoff is the
+    smallest integer whose Poisson CDF under the observed mean already reaches
+    ``1 - poissonthresh``. ``values > cutoff`` then leaves the tail behind, so roughly
+    ``poissonthresh`` of bins stay on.
+
+    This follows ``Preprocessing.determineMarkThresholdsFromBinnedDataArrayAgainstControl``
+    with no control track, where ``dlambda`` equals the observed mean and ``dfoldthresh``
+    is 0, giving ``max(ceil(fold*dlambda), nthresh, 1, ceil(countthresh))``. The trailing
+    1 is why the cutoff never drops below 1 unless a count threshold is given: a single
+    read in a bin is enough for a present call.
+
+    Not implemented: the control-track path (``-c controldir``), where the threshold is
+    a fold over a local control depth rather than over the mark's own mean. ChromHMM's
+    ``--peaks`` path does not call this at all; see :func:`binarize_peaks`.
     """
-    from scipy.stats import poisson
+    p = float(max(cutoffs))
+    if not 0.0 < p < 1.0:
+        raise ValueError("poisson tail probability must be in (0, 1), got %r" % (p,))
+    if p > 0.5:
+        raise ValueError(
+            "poisson tail probability %r would keep most bins; "
+            "ChromHMM defaults to 0.0001" % (p,))
 
-    flat = values[np.isfinite(values)]
+    arr = np.asarray(values, dtype=float)
+    flat = arr[np.isfinite(arr)]
     if flat.size == 0:
-        return np.zeros(len(values), dtype=np.int8), {"mean": 0.0, "cutoff": 0.0}
-    mean = float(flat.mean())
-    target = float(max(cutoffs))
-    # smallest integer whose survival probability falls below 1-target
-    cutoff = int(poisson.isfinite(1 - target, mean)) if False else int(poisson.ppf(target, mean))
-    cutoff = max(cutoff, 0)
-    return (values > cutoff).astype(np.int8), {"mean": mean, "cutoff": float(cutoff)}
+        return np.zeros(len(arr), dtype=np.int8), {
+            "mean": 0.0, "cutoff": 0.0, "poissonthresh": p, "tail_kept": 0.0}
+
+    dlambda = float(flat.mean())
+    dcumthreshold = 1.0 - p
+
+    dcum = 0.0
+    nthresh = 0
+    dlogfactorial = 0.0
+    while dcum <= dcumthreshold:
+        if dlambda > 0.0:
+            dcum += math.exp(math.log(dlambda) * nthresh - dlambda - dlogfactorial)
+        elif nthresh == 0:
+            dcum += 1.0
+        else:
+            break
+        nthresh += 1
+        dlogfactorial += math.log(nthresh)
+    if contain:
+        nthresh -= 1
+
+    cutoff = int(max(max(math.ceil(0.0 * dlambda), nthresh), 1, math.ceil(count_thresh)))
+    track = (arr > cutoff).astype(np.int8)
+    tail_kept = float((flat > cutoff).mean())
+    return track, {
+        "mean": dlambda,
+        "cutoff": float(cutoff),
+        "poissonthresh": p,
+        "tail_kept": tail_kept,
+    }
 
 
 def binarize_from_peaks(peak_files: Sequence[str | Path], chrom: str, n_bins: int,
