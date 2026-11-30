@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.3
+
+- The methylation comparison now weights each replicate's beta by its coverage,
+  then tests on the logit scale with Welch's t-test. Previously every replicate
+  counted equally and the test was a rank test on raw beta.
+- `methylation_design_limits()` is new, and `methylation-differential` records it
+  in its metrics. Measured: with three replicates per group a two-sided exact
+  rank test bottoms out at p=0.1, so the previous implementation could not return
+  a single significant site whatever the separation. The design note is written
+  next to the table so that limit cannot be missed again.
+- Zero-coverage replicates are dropped rather than averaged in, and beta at 0 or 1
+  no longer produces an infinite logit.
+
 ## 0.8.2
 
 `gc_deviation_matrix` now stratifies on length and openness as well as GC, so a

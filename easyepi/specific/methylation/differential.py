@@ -4,7 +4,11 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from easyepi.methylation import differential_methylation, read_methylation_table
+from easyepi.methylation import (
+    differential_methylation,
+    methylation_design_limits,
+    read_methylation_table,
+)
 from easyepi._runtime import add_project_args, prepare_run
 
 
@@ -23,7 +27,21 @@ def main(argv=None) -> int:
         result = differential_methylation(frames, [s.sample_id for s in samples], [s.group for s in samples], args.min_coverage)
         out = Path(args.out)
         result.to_csv(out / "methylation_differential.tsv", sep="\t", index=False)
-        run.set_metrics(samples=len(samples), rows=len(result), output=str(out / "methylation_differential.tsv"))
+        groups = [s.group for s in samples]
+        levels = list(dict.fromkeys(groups))
+        per_group = {g: groups.count(g) for g in levels}
+        limits = methylation_design_limits(
+            per_group.get(levels[0], 0), per_group.get(levels[1], 0)
+        )
+        run.set_metrics(
+            samples=len(samples),
+            rows=len(result),
+            output=str(out / "methylation_differential.tsv"),
+            design=limits,
+            significant=(
+                int((result["padj"] < 0.05).sum()) if "padj" in result else 0
+            ),
+        )
         run.logger.info("Wrote methylation_differential.tsv")
     return 0
 

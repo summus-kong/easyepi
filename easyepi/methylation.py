@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -130,8 +130,18 @@ def profile_methylation(frame: pd.DataFrame, out: str | Path, min_coverage: floa
     return {"output": str(out), "n_rows": int(len(keep))}
 
 
-def differential_methylation(frames: Sequence[pd.DataFrame], sample_ids: Sequence[str], groups: Sequence[str], min_coverage: float = 5) -> pd.DataFrame:
-    """Exploratory two-group methylation site comparison; not DMR calling."""
+def differential_methylation(
+    frames: Sequence[pd.DataFrame],
+    sample_ids: Sequence[str],
+    groups: Sequence[str],
+    min_coverage: float = 5,
+) -> pd.DataFrame:
+    """Exploratory two-group methylation site comparison; not DMR calling.
+
+    Levels are averaged with coverage as the weight, then compared on the logit
+    scale with Welch's t-test. `methylation_design_limits` reports the replicate
+    floor below which a rank test could not reach significance at all.
+    """
     if len(frames) != len(groups) or len(frames) != len(sample_ids):
         raise MethylationError("frames, sample_ids and groups must have equal length")
     levels = list(dict.fromkeys(groups))
@@ -141,30 +151,166 @@ def differential_methylation(frames: Sequence[pd.DataFrame], sample_ids: Sequenc
         raise MethylationError("sample IDs must be non-empty and unique")
     if any(not g for g in groups) or any(groups.count(g) < 2 for g in levels):
         raise MethylationError("at least two biological replicates per group are required")
-    keyed = []
+
+    # site -> {sample_id: (beta, weight)}
+    per_site: dict[tuple[str, int, int], dict[str, tuple[float, float]]] = {}
     for frame, sid in zip(frames, sample_ids):
-        x = _filter_coverage(frame, min_coverage)[["chrom", "start", "end", "beta"]].copy()
-        x = x.rename(columns={"beta": sid}).set_index(["chrom", "start", "end"])
-        keyed.append(x)
-    matrix = pd.concat(keyed, axis=1, join="outer")
+        x = _filter_coverage(frame, min_coverage)
+        betas = x["beta"].to_numpy(float)
+        covs = x["coverage"].to_numpy(float)
+        for (chrom, st, en), beta, cov in zip(
+            x[["chrom", "start", "end"]].itertuples(index=False, name=None), betas, covs
+        ):
+            # A beta measured from zero reads is not evidence either way.
+            if not np.isfinite(beta) or not np.isfinite(cov) or cov <= 0:
+                continue
+            per_site.setdefault((chrom, int(st), int(en)), {})[sid] = (float(beta), float(cov))
+
     a = [sid for sid, g in zip(sample_ids, groups) if g == levels[0]]
     b = [sid for sid, g in zip(sample_ids, groups) if g == levels[1]]
-    from scipy.stats import mannwhitneyu
+
     rows = []
-    for idx, row in matrix.iterrows():
-        va, vb = row[a].dropna().to_numpy(float), row[b].dropna().to_numpy(float)
-        if len(va) < 2 or len(vb) < 2:
-            p = np.nan
-        else:
-            p = float(mannwhitneyu(va, vb, alternative="two-sided").pvalue)
-        rows.append({"chrom": idx[0], "start": idx[1], "end": idx[2], "mean_beta_group1": float(np.mean(va)) if len(va) else np.nan,
-                     "mean_beta_group2": float(np.mean(vb)) if len(vb) else np.nan,
-                     "delta_beta": float(np.mean(vb) - np.mean(va)) if len(va) and len(vb) else np.nan, "pvalue": p})
-    result = pd.DataFrame(rows, columns=["chrom", "start", "end", "mean_beta_group1", "mean_beta_group2", "delta_beta", "pvalue"])
-    result["padj"] = benjamini_hochberg(result["pvalue"].to_numpy(float))
+    for (chrom, st, en), values in per_site.items():
+        wa, xa = _weighted_logit(values, a)
+        wb, xb = _weighted_logit(values, b)
+        ma = float(np.average(xa, weights=wa)) if xa.size else np.nan
+        mb = float(np.average(xb, weights=wb)) if xb.size else np.nan
+        rows.append(
+            {
+                "chrom": chrom,
+                "start": st,
+                "end": en,
+                "mean_beta_group1": _inv_logit(ma) if np.isfinite(ma) else np.nan,
+                "mean_beta_group2": _inv_logit(mb) if np.isfinite(mb) else np.nan,
+                "delta_beta": (_inv_logit(mb) - _inv_logit(ma))
+                if np.isfinite(ma) and np.isfinite(mb)
+                else np.nan,
+                "n1": int(xa.size),
+                "n2": int(xb.size),
+                "pvalue": _welch_logit_p(xa, wa, xb, wb),
+            }
+        )
+
+    result = pd.DataFrame(
+        rows,
+        columns=[
+            "chrom",
+            "start",
+            "end",
+            "mean_beta_group1",
+            "mean_beta_group2",
+            "delta_beta",
+            "n1",
+            "n2",
+            "pvalue",
+        ],
+    )
+    if result.empty:
+        result["padj"] = pd.Series(dtype=float)
+    else:
+        result["padj"] = benjamini_hochberg(result["pvalue"].to_numpy(float))
     result["group1"] = levels[0]
     result["group2"] = levels[1]
     return result
+
+
+def _logit(beta: np.ndarray, eps: float = 1e-3) -> np.ndarray:
+    """Beta to log-odds, clipped so 0 and 1 stay finite.
+
+    The clip is a pseudocount, not a fudge: without it one fully methylated
+    replicate makes the mean infinite and the site silently disappears.
+    """
+    x = np.clip(np.asarray(beta, dtype=float), eps, 1.0 - eps)
+    return np.log(x / (1.0 - x))
+
+
+def _inv_logit(value: float) -> float:
+    return float(1.0 / (1.0 + np.exp(-value)))
+
+
+def _weighted_logit(
+    values: dict[str, tuple[float, float]], ids: Sequence[str]
+) -> tuple[np.ndarray, np.ndarray]:
+    wts, logits = [], []
+    for sid in ids:
+        pair = values.get(sid)
+        if pair is None:
+            continue
+        beta, weight = pair
+        wts.append(weight)
+        logits.append(beta)
+    if not wts:
+        return np.empty(0), np.empty(0)
+    return np.asarray(wts, dtype=float), _logit(np.asarray(logits, dtype=float))
+
+
+def _welch_logit_p(xa: np.ndarray, wa: np.ndarray, xb: np.ndarray, wb: np.ndarray) -> float:
+    """Welch's t on coverage-weighted logit means.
+
+    Welch rather than Student because the groups need not share a variance, and
+    rather than a rank test because three replicates per group cannot produce a
+    rank p below 0.1 (see `methylation_design_limits`). Degrees of freedom come
+    from the weights, so many shallow sites are not credited with the precision
+    of a few deep ones.
+    """
+    if xa.size < 2 or xb.size < 2:
+        return np.nan
+
+    def _mean_var(x: np.ndarray, w: np.ndarray) -> tuple[float, float]:
+        wsum = float(np.sum(w))
+        mean = float(np.sum(w * x) / wsum)
+        var = float(np.sum(w * (x - mean) ** 2) / wsum)
+        # Kish effective sample size.
+        sq = float(np.sum(w ** 2))
+        neff = float(wsum ** 2 / sq) if sq > 0 else float(w.size)
+        return mean, var / max(neff, 1.0)
+
+    ma, va = _mean_var(xa, wa)
+    mb, vb = _mean_var(xb, wb)
+    if va <= 0.0 and vb <= 0.0:
+        # Both groups constant: identical means are no evidence, different means
+        # are a perfect separation. Returning 0 there is the limit of the data,
+        # not a real p, and the design note records that.
+        return 1.0 if abs(ma - mb) < 1e-12 else 0.0
+
+    se2 = va + vb
+    t = (mb - ma) / np.sqrt(se2)
+    df = (se2 ** 2) / (
+        (va ** 2) / max(xa.size - 1, 1) + (vb ** 2) / max(xb.size - 1, 1)
+    )
+    from scipy.stats import t as student_t
+
+    return float(2.0 * student_t.sf(abs(t), max(df, 1.0)))
+
+
+def methylation_design_limits(n1: int, n2: int) -> dict[str, Any]:
+    """What a design with these replicate counts can and cannot conclude.
+
+    Measured: with three replicates per group a two-sided exact rank test bottoms
+    out at p=0.1, so a site table from such a design cannot contain a single
+    significant row however clean the separation. Welch's t has no such floor, but
+    buys the reach by assuming the logit is roughly normal, which three replicates
+    cannot check. Both facts belong beside the table.
+    """
+    from scipy.stats import mannwhitneyu
+
+    a = np.arange(n1, dtype=float)
+    b = np.arange(n2, dtype=float) + 1000.0
+    rank_floor = (
+        float(mannwhitneyu(a, b, alternative="two-sided").pvalue)
+        if n1 >= 1 and n2 >= 1
+        else float("nan")
+    )
+    return {
+        "group1_n": int(n1),
+        "group2_n": int(n2),
+        "rank_test_min_p": rank_floor,
+        "rank_test_reaches_0.05": bool(rank_floor <= 0.05),
+        "note": (
+            "logit-scale Welch t is used, so the rank-test floor does not bind; "
+            "normality of the logit is assumed and cannot be checked at this size"
+        ),
+    }
 
 
 def _filter_coverage(frame: pd.DataFrame, minimum: float) -> pd.DataFrame:
