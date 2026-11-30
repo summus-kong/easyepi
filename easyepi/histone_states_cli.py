@@ -51,6 +51,30 @@ def _read_signal_per_bin(path: str, chrom: str, n_bins: int, resolution: int,
     return out
 
 
+def _looks_like_bedgraph(path: str) -> bool:
+    """True when the file's 4th column parses as a number.
+
+    BED has name/score/strand there (often '.', '+', '0'), bedGraph has the value.
+    Sniffing one data line is enough and avoids a --format flag the user would
+    have to set consistently across every mark.
+    """
+    import gzip
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if not line.strip() or line.startswith(("#", "track", "browser")):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 4:
+                return False
+            try:
+                float(f[3])
+            except ValueError:
+                return False
+            return True
+    return False
+
+
 def _version() -> str | None:
     try:
         import easyepi
@@ -144,15 +168,33 @@ def run_histone_states(args) -> int:
     # ---- 1. Binarize -------------------------------------------------------
     binarised = []
     binarise_info = {}
+    anchor = getattr(args, "binarize_anchor", "start")
     for name, path in marks.items():
-        values = _read_signal_per_bin(path, chrom, n_bins, resolution,
-                                       origin=int(args.start))
-        if args.binarize == "peaks":
-            track = (values > 0).astype(np.int8)
-            binarise_info[name] = {"mode": "peaks", "n_on": int(track.sum())}
+        is_graph = _looks_like_bedgraph(path)
+        if args.binarize == "peaks" and not is_graph:
+            # ChromHMM's BinarizeBed -peaks: one bin per interval, at the anchor.
+            from easyepi.chromhmm_binarize import binarize_peaks
+
+            track = binarize_peaks([path], chrom, n_bins, resolution, anchor=anchor)
+            binarise_info[name] = {
+                "mode": "peaks-anchored", "n_on": int(track.sum()),
+                "anchor": anchor,
+                "note": "one bin per interval, matching ChromHMM BinarizeBed",
+            }
         else:
-            track, info = hs.poisson_threshold(values, cutoffs=tuple(args.poisson_cutoff))
-            binarise_info[name] = {"mode": "poisson", **info, "n_on": int(track.sum())}
+            values = _read_signal_per_bin(path, chrom, n_bins, resolution,
+                                           origin=int(args.start))
+            if args.binarize == "peaks":
+                track = (values > 0).astype(np.int8)
+                binarise_info[name] = {
+                    "mode": "peaks-folded", "n_on": int(track.sum()),
+                    "note": "bedGraph folded per bin; every overlapped bin is on",
+                }
+            else:
+                track, info = hs.poisson_threshold(values,
+                                                   cutoffs=tuple(args.poisson_cutoff))
+                binarise_info[name] = {"mode": "poisson", **info,
+                                       "n_on": int(track.sum())}
         binarised.append(track)
     matrix = np.column_stack(binarised)
     mark_names = list(marks)
