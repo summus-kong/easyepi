@@ -38,3 +38,48 @@ pilot_*/
 # open questions as if it were a description of the released tool. The code and
 # the user-facing docs are the published contract.
 docs/BACKLOG.md
+
+# Benchmark working data. The scripts in benchmark/ read `ROOT`, an absolute
+# path to a data workspace outside the repository (~5 GB of BAM, bigWig, peak
+# sets and gene models), and they write their intermediates there too. Only the
+# scripts, the README and the result JSON belong in Git; anything produced under
+# benchmark/ by a run is local.
+#
+# Named individually rather than as `benchmark/*/` so a future data directory
+# cannot be committed by accident: adding one means adding a line here.
+benchmark/**/data/
+benchmark/**/out/
+benchmark/**/output/
+benchmark/**/work/
+benchmark/**/tmp/
+benchmark/a10/annot/
+benchmark/a10/peaks/
+benchmark/a10/peaks_heart/
+benchmark/a10/slice/
+benchmark/a10/genome_peaks/
+benchmark/a10/subset_bam/
+benchmark/a10/geo_bed/
+benchmark/a10/enc_peaks/
+benchmark/a10/gtf_equiv/
+benchmark/a10/srv_rules/
+benchmark/a10/dupflag/
+benchmark/a10/dupflag_real/
+benchmark/a10/heart_peaks/
+benchmark/a10/heart_peaks_clean/
+benchmark/a10/heart_bw/
+benchmark/a10/heart_exact/
+benchmark/a10/heart_annot/
+benchmark/a10/heart_annot_fixed/
+benchmark/a10/heart_annot_txdb/
+benchmark/a10/heart_annot_txdb2/
+benchmark/a10/feats_transcript/
+benchmark/a10/feats_v2/
+benchmark/a10/feats_v3/
+benchmark/annotation/annot/
+
+# Downloaded study data and tool environments created by the download step.
+# Both live beside the package, not in it: `data/` is ~4.8 GB of public GEO
+# input and derived tracks, `_envs/` holds aria2 and similar tools fetched into
+# the working tree. Neither is redistributable and neither belongs in a commit.
+data/
+_envs/
