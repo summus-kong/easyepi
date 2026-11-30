@@ -304,3 +304,44 @@ time course, multi-factor) is a property of the study. Reading a sample, running
 scanning motifs and annotating peaks need no group column. Only differential
 analysis reads `design.tsv`.
 
+
+### Checking that the checkout, the environment and the remote agree
+
+Three problems kept being diagnosed from scratch, and each one made a test run
+report something other than what the code said:
+
+* the environment's editable install resolved `easyepi` to a **different
+  checkout** than the one being tested. pip's editable install puts a meta path
+  finder on `sys.meta_path`, which is consulted before `sys.path`, so
+  `PYTHONPATH=.` redirects the top-level package but not its submodules. A
+  conftest hook runs too late, because pytest imports plugins first;
+* the installed **dist-info version was stale** (`0.1.0` against a `0.6.0`
+  `pyproject.toml`), so `--version` and the version written to provenance
+  disagreed with the source;
+* the branch had **no common ancestor** with `origin/main`, because the remote
+  history had been reinitialised. `git push` then failed non-fast-forward, and
+  the reason was not visible in the error.
+
+`scripts/verify_unified.sh` checks all of these and prints the fix for whatever
+fails:
+
+```
+./scripts/verify_unified.sh          # interpreter from PATH
+EASYEPI_PYTHON=/path/to/python ./scripts/verify_unified.sh
+```
+
+Run it before starting work and before pushing. It exits non-zero when the
+checkout, the installed package, the version or the remote disagree.
+
+### Paths deliberately kept out of Git
+
+`data/` (~4.8 GB of public GEO input and derived tracks) and `_envs/` (tools
+fetched into the working tree by the download step) sit beside the package, not
+in it. So do the benchmark inputs: every script under `benchmark/` resolves its
+files through an absolute `ROOT` that points outside the repository, and writes
+its intermediates there too.
+
+The benchmark data directories are listed in `.gitignore` **individually rather
+than as a wildcard**, so a new data directory has to be added deliberately
+instead of disappearing from `git status`. If a benchmark run leaves something
+untracked, the check above reports it.
