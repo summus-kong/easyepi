@@ -88,57 +88,6 @@ def _poisson_tail_threshold(lam: float, tail: float, contains: bool) -> int:
     return int(nthresh)
 
 
-def binarize_thresholds(marks: np.ndarray) -> np.ndarray:
-    """Per-mark binarisation threshold when no control data is supplied.
-
-    Preprocessing.java:2520 hard-codes the background-zero case:
-
-        thresholds_nmark[0] = max(ceil(dcountthresh), 1)
-
-    and the per-background loop runs `for (nbackground = 1; nbackground <= maxcontrol)`
-    which does not execute when there is no control. So every bin uses this value.
-    With dcountthresh defaulting to 0 that is 1, i.e. "any read in the bin is a 1".
-
-    Returns one integer threshold per mark.
-    """
-    marks = np.asarray(marks)
-    return np.ones(marks.shape[1], dtype=np.int64)
-
-
-def binarize_reads(counts: np.ndarray, thresholds: np.ndarray) -> np.ndarray:
-    """Apply `thresholds[mark] <= counts[bin, mark]` (Preprocessing.java:1851)."""
-    counts = np.asarray(counts)
-    return (counts >= thresholds[None, :]).astype(np.int8)
-
-
-def binarize_peaks(peak_paths: Sequence, chrom: str, n_bins: int,
-                   resolution: int) -> np.ndarray:
-    """Peaks mode: a bin is 1 when it overlaps any interval (Preprocessing.java:1851).
-
-    `grid_nchrom_nbin[nmark] >= 1` in the source, which is exactly "any overlap".
-    """
-    track = np.zeros(n_bins, dtype=np.int16)
-    for path in peak_paths:
-        opener = __import__("gzip").open if str(path).endswith(".gz") else open
-        with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if not line.strip() or line.startswith(("#", "track", "browser")):
-                    continue
-                f = line.rstrip("\n").split("\t")
-                if len(f) < 3 or f[0] != chrom:
-                    continue
-                try:
-                    start, end = int(f[1]), int(f[2])
-                except ValueError:
-                    continue
-                if end <= start:
-                    continue
-                lo = max(0, start // resolution)
-                hi = min(n_bins - 1, (end - 1) // resolution)
-                track[lo:hi + 1] += 1
-    return (track >= 1).astype(np.int8)
-
-
 # ---------------------------------------------------------------------------
 # Initialisation (ChromHMM.java:2830)
 # ---------------------------------------------------------------------------

@@ -31,7 +31,7 @@ covers one bin either way.
 from __future__ import annotations
 
 import gzip
-from typing import Iterable, Sequence
+from typing import Sequence
 
 import numpy as np
 
@@ -44,7 +44,12 @@ def _open(path):
 
 def binarize_peaks(peak_paths: Sequence, chrom: str, n_bins: int,
                    resolution: int, anchor: str = "start") -> np.ndarray:
-    """One bin per interval, at the anchor point. Matches the JAR bit for bit.
+    """Mark every bin the interval touches. Matches the JAR bit for bit.
+
+    A bin is 1 when any part of ``[start, end)`` falls inside it, i.e. bins
+    ``start // resolution`` through ``(end - 1) // resolution`` inclusive. The
+    JAR is not anchoring to a single point; see the module docstring for the
+    measurements, and for why an earlier version of this function did.
 
     Parameters
     ----------
@@ -52,7 +57,10 @@ def binarize_peaks(peak_paths: Sequence, chrom: str, n_bins: int,
     chrom      : chromosome to keep; others are skipped
     n_bins     : chromosome length // resolution
     resolution : -b bin size in bp
-    anchor     : 'start' (JAR default), 'center' (JAR -center), or 'end'
+    anchor     : 'start' or 'center'. Both mean coverage -- the JAR's -center
+                 flag is a no-op on BED input (Preprocessing.java:303 only
+                 applies it to unextended reads). 'end' is accepted for
+                 symmetry and behaves the same way.
     """
     if anchor not in ("start", "center", "end"):
         raise ValueError(f"anchor must be start, center or end, got {anchor!r}")
