@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.4
+
+- `easyepi.specific.methylation.differential --dmr` merges neighbouring
+  significant sites into regions and writes `methylation_regions.tsv`. It is off
+  by default: the region statistic is Fisher's method over member site
+  p-values, which assumes the sites are independent, and neighbouring CpGs are
+  not. The resulting anti-conservatism is recorded in `metrics.json` under
+  `dmr.limits` instead of being left for a reader to discover.
+- The site table spells its p-value column `pvalue`, which is not the
+  `p_value` default of the region caller. The CLI passes the columns
+  explicitly, and `dmr_parameters` records that candidates are selected on the
+  site-level `padj` while Fisher combines the raw `pvalue`; combining `padj`
+  would correct twice.
+- `call_dmrs` gained `select_column`, so candidate selection and the p-value fed
+  to Fisher can be different columns. Regions examined but not called are kept
+  with `called = False`.
+- `scripts/verify_dmr_cli.py` runs the entry point on real files and checks the
+  switches bite: `--dmr-max-gap 0` bridges nothing, `--dmr-min-sites` decides
+  whether a two-site run is a region, and one replicate per group is refused.
+
 ## 0.8.3
 
 - The methylation comparison now weights each replicate's beta by its coverage,

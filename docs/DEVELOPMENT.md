@@ -82,7 +82,8 @@ Historical build, cache and output directories have been removed from the workin
 | `easyepi/footprint.py` | Aggregate motif-site signal profiles for descriptive visualization. |
 | `easyepi/integration.py` | Gene-centric integration of normalized BigWig tracks, peaks and RNA result tables. Nearest-TSS links are candidates, not causal regulation. |
 | `easyepi/logging_utils.py` | Shared console panels, optional detailed logs, status records and command provenance. |
-| `easyepi/methylation.py` | Strict zero-based methylation tables, coverage summaries and exploratory two-group site comparisons. This module does not call DMRs. |
+| `easyepi/methylation.py` | Strict zero-based methylation tables, coverage summaries and exploratory two-group site comparisons. |
+| `easyepi/methylation_regions.py` | Merging significant neighbouring sites into regions with Fisher's method, with the independence violation and the missing beta-binomial model stated in every summary. |
 | `easyepi/motifs/__init__.py` | PWM parsing and scanning, optional external motif tools and legacy utilities. |
 | `easyepi/motifs/external_tools.py` | Optional external motif-analysis tool backends. |
 | `easyepi/motifs/formats.py` | Motif format layer (L2): HOMER / JASPAR / MEME I/Os and cross-conversion. |

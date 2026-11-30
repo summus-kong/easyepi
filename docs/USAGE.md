@@ -360,7 +360,26 @@ python -m easyepi.specific.methylation.profile --project methylation.toml --min-
 python -m easyepi.specific.methylation.differential --project replicated_methylation.toml --min-coverage 5 --out results/site_comparison
 ```
 
-For beta-only tables with no measured coverage, use `--min-coverage 0`; unknown coverage is not fabricated. Differential output is an exploratory site-wise rank comparison, **not a coverage-aware beta-binomial model or DMR caller**. Each group needs >=2 replicates; sites with insufficient measurements remain untested. `delta_beta = group2 - group1`. Bismark one-based coverage formats, bedMethyl percentages and arrays require explicit conversion before input.
+For beta-only tables with no measured coverage, use `--min-coverage 0`; unknown coverage is not fabricated. Each group needs >=2 replicates; sites with insufficient measurements remain untested. `delta_beta = group2 - group1`. Bismark one-based coverage formats, bedMethyl percentages and arrays require explicit conversion before input.
+
+The per-site test averages each replicate's beta with its coverage as the weight, then compares the groups on the logit scale with Welch's t-test. It is **not** a beta-binomial model: overdispersion is not estimated, so at high coverage the site p-values are optimistic. `metrics.json` records `design`, which names the replicate counts and the smallest p a two-sided rank test could reach there — with three per group that floor is 0.1, which is why the rank test was replaced rather than tuned.
+
+### Regions (`--dmr`)
+
+```bash
+python -m easyepi.specific.methylation.differential --project replicated_methylation.toml \
+    --min-coverage 5 --dmr --dmr-max-gap 500 --dmr-min-sites 3 --out results/site_comparison
+```
+
+`--dmr` merges neighbouring candidate sites on the same chromosome, within `--dmr-max-gap` bp, and moving in the same direction, then writes `methylation_regions.tsv`. Regions are summarised with Fisher's method over the member site p-values, with BH correction across regions.
+
+Three limits are part of the output rather than a footnote, and `metrics.json` carries them under `dmr.limits`:
+
+- **Fisher assumes the member sites are independent.** Neighbouring CpGs are not, so region p-values are anti-conservative.
+- **It is not a beta-binomial region model.** This is neither DSS nor metilene, and a region p-value from here is not comparable to one from either.
+- **Which columns were combined is recorded.** Candidates are selected on the site-level `padj`, while Fisher combines the raw `pvalue`; `dmr_parameters` names both, so the convention does not have to be read out of the code. Combining `padj` would correct twice.
+
+Regions that were examined but not called stay in the table with `called = False`, so the file describes what was looked at. `--dmr` is off by default precisely because of the first two limits: run it to look at candidate regions, not to publish them.
 
 ## 12. Histone chromatin states
 
