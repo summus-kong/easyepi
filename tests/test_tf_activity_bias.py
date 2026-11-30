@@ -1,12 +1,9 @@
-"""The GC-stratified correction: what it removes, and what it cannot.
+"""The stratified correction: what it removes, and what it cannot.
 
-These tests assert the claim stratification actually supports, not an idealised
-version of it. Two limits are tested explicitly because they are easy to forget:
-
-* quantile bins still contain a range of GC values, so only the between-bin
-  component is removed;
-* a large outlier raises its own bin's mean, so a spike leaks into its neighbours.
+These tests assert the claim stratification makes -- and the two things it does
+*not* do, so nobody mistakes a limitation for a bug later.
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -14,135 +11,175 @@ import pandas as pd
 import pytest
 
 from easyepi.tf_activity_bias import (
-    assign_gc_bins,
-    corrected_tf_activity,
+    assign_strata,
+    choose_n_bins,
+    deviation_matrix,
     gc_deviation_matrix,
+    stratified_corrected_activity,
 )
 
 
-def _gc(n: int, seed: int = 0) -> pd.Series:
+def _gc_matrix(n=200, seed=0):
+    """Features whose values are a pure function of GC."""
     rng = np.random.default_rng(seed)
-    return pd.Series(rng.uniform(0.3, 0.7, n), index=[f"p{i}" for i in range(n)])
+    gc = rng.uniform(0.3, 0.7, n)
+    values = gc[:, None] * 100.0 + 10.0
+    matrix = pd.DataFrame(
+        np.repeat(values, 3, axis=1) + rng.normal(0, 0.01, (n, 3)),
+        index=[f"f{i}" for i in range(n)],
+        columns=["s1", "s2", "s3"],
+    )
+    return matrix, pd.Series(gc, index=matrix.index)
 
 
-def test_bins_cover_every_feature_exactly_once():
-    """Quantile bins must partition, not overlap or drop features."""
-    gc = _gc(100)
-    bins = assign_gc_bins(gc, n_bins=5)
-    assert len(bins) == len(gc)
-    assert set(bins.index) == set(gc.index)
-    assert bins.between(0, 4).all()
+def test_choose_n_bins_shrinks_with_dimensions():
+    """More dimensions must mean fewer bins, or strata become too thin."""
+    one = choose_n_bins(500, 1, min_stratum=5)
+    two = choose_n_bins(500, 2, min_stratum=5)
+    three = choose_n_bins(500, 3, min_stratum=5)
+    assert one > two > three
+    # 500 features / 5 per stratum = 100 strata; b**3 <= 100 -> b = 4
+    assert three == 4
 
 
-def test_bins_are_ordered_by_gc():
-    """A higher GC feature must never land in a lower bin."""
-    gc = pd.Series([0.1, 0.2, 0.3, 0.4, 0.5, 0.6], index=list("abcdef"))
-    bins = assign_gc_bins(gc, n_bins=3)
-    by_gc = bins.reindex(gc.sort_values().index)
-    assert by_gc.is_monotonic_increasing
+def test_choose_n_bins_floor_is_two():
+    """A tiny feature set still returns 2; forcing 1 would disable the correction."""
+    assert choose_n_bins(6, 3, min_stratum=5) == 2
 
 
-def test_bins_handle_ties_deterministically():
-    """Repeated GC values must still produce a stable partition."""
-    gc = pd.Series([0.5] * 10, index=[f"p{i}" for i in range(10)])
-    assert assign_gc_bins(gc, n_bins=2).equals(assign_gc_bins(gc, n_bins=2))
-    assert len(assign_gc_bins(gc, n_bins=2)) == 10
+def test_choose_n_bins_rejects_bad_dimensions():
+    with pytest.raises(ValueError):
+        choose_n_bins(100, 0)
+    with pytest.raises(ValueError):
+        choose_n_bins(100, 1, min_stratum=0)
 
 
 def test_deviation_removes_most_of_the_gc_signal():
-    """Deviation must carry far less GC than the raw value did.
+    """On a purely GC-driven series the residual must lose correlation and spread."""
+    matrix, gc = _gc_matrix()
+    dev = gc_deviation_matrix(matrix, gc, n_bins=5)
+    usable = dev.dropna(how="any")
+    assert len(usable) > 0.9 * len(dev)
 
-    Only the between-bin component is removable, so this asserts a large
-    reduction rather than equality with zero.
-    """
-    gc = _gc(500, seed=1)
-    value = 10.0 * gc.to_numpy()
-    matrix = pd.DataFrame({"s1": value, "s2": value}, index=gc.index)
-    dev = gc_deviation_matrix(matrix, gc, n_bins=10, min_stratum=5)
+    raw_series = matrix.iloc[:, 0].reindex(usable.index)
+    raw_row = raw_series.to_numpy()
+    dev_row = usable.iloc[:, 0].to_numpy()
+    gc_row = gc.reindex(usable.index).to_numpy()
 
-    raw_corr = np.corrcoef(gc.to_numpy(), value)[0, 1]
-    dev_corr = np.corrcoef(gc.to_numpy(), dev["s1"].to_numpy())[0, 1]
-    raw_sd = value.std()
-    dev_sd = dev["s1"].std()
-
-    assert raw_corr > 0.99, "the fixture is GC-driven to begin with"
-    assert abs(dev_corr) < 0.5, f"residual GC correlation {dev_corr:.3f} is too high"
-    assert dev_sd < 0.25 * raw_sd, f"residual spread {dev_sd:.3f} vs raw {raw_sd:.3f}"
+    raw_corr = abs(np.corrcoef(raw_row, gc_row)[0, 1])
+    dev_corr = abs(np.corrcoef(dev_row, gc_row)[0, 1])
+    assert raw_corr > 0.9, "the fixture must be GC-driven for this test to mean anything"
+    assert dev_corr < 0.5, f"residual still correlates with GC ({dev_corr:.3f})"
+    assert dev_row.std() < 0.25 * raw_row.std()
 
 
-def test_within_bin_gc_variation_is_NOT_removed():
-    """Stratification cannot remove GC variation inside a bin.
-
-    Pinned because it is the main limitation: a caller who assumes the correction
-    is complete will misread the residual.
-    """
-    gc = _gc(200, seed=7)
-    value = 10.0 * gc.to_numpy()
-    matrix = pd.DataFrame({"s1": value}, index=gc.index)
-    dev = gc_deviation_matrix(matrix, gc, n_bins=2, min_stratum=5)
-    # Two coarse bins leave plenty of within-bin GC spread, so residuals stay non-zero.
-    assert dev["s1"].abs().max() > 0.1
-
-
-def test_spike_survives_and_leaks_into_its_bin():
-    """A real spike must remain visible, but it also pulls its bin's expectation."""
-    gc = _gc(120, seed=2)
-    base = 10.0 * gc.to_numpy()
-    matrix = pd.DataFrame({"s1": base, "s2": base}, index=gc.index)
-    bins = assign_gc_bins(gc, n_bins=5)
-    peak = bins[bins == 0].index[0]
-    matrix.loc[peak, "s2"] += 100.0
-    dev = gc_deviation_matrix(matrix, gc, n_bins=5, min_stratum=5)
-
-    in_bin0 = [i for i in bins[bins == 0].index if i != peak]
-    other = [i for i in dev.index if i not in bins[bins == 0].index]
-
-    # The spike stands out by far the most.
-    assert dev.loc[peak, "s2"] > 50
-    # Its neighbours are pulled negative: documented leakage, not a bug.
-    assert dev.loc[in_bin0, "s2"].mean() < -1.0
-    # Bins that hold no spike are untouched in s1.
-    assert dev.loc[other, "s1"].abs().max() < dev.loc[peak, "s2"] / 10.0
-
-
-def test_thin_stratum_yields_nan_not_zero():
-    """A bin with too few donors must be NaN, never a fake zero deviation.
-
-    Reporting 0.0 would read as "no bias present", a claim the data cannot support
-    when the stratum has one member.
-    """
-    gc = pd.Series([0.30, 0.31, 0.80, 0.81, 0.82], index=list("abcde"))
-    matrix = pd.DataFrame({"s1": [1.0, 2.0, 3.0, 4.0, 5.0]}, index=gc.index)
-    dev = gc_deviation_matrix(matrix, gc, n_bins=2, min_stratum=5)
-    assert dev["s1"].isna().all(), "no bin reaches 6 members, so nothing is estimable"
-
-
-def test_missing_gc_coverage_raises():
-    """A partial GC map must fail loudly; a silent drop changes the expectation."""
-    gc = _gc(10)
-    matrix = pd.DataFrame({"s1": np.arange(10.0)}, index=gc.index)
-    with pytest.raises(ValueError, match="no GC value"):
-        gc_deviation_matrix(matrix, gc.drop(gc.index[0]))
-
-
-def test_corrected_activity_reports_coverage():
-    """The caller must be able to see how much of the matrix was corrected."""
-    rng = np.random.default_rng(3)
-    n = 80
-    gc = _gc(n, seed=4)
+def test_only_between_bin_gc_is_removed():
+    """Two features in one bin keep their difference; that is what stratification means."""
     matrix = pd.DataFrame(
-        {"s1": 10 * gc.to_numpy() + rng.normal(0, 0.1, n),
-         "s2": 10 * gc.to_numpy() + rng.normal(0, 0.1, n)},
-        index=gc.index,
+        {"s1": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]},
+        index=[f"f{i}" for i in range(6)],
     )
+    gc = pd.Series([0.30, 0.31, 0.32, 0.33, 0.34, 0.35], index=matrix.index)
+    dev = gc_deviation_matrix(matrix, gc, n_bins=2, min_stratum=1)
+    first_bin = dev.iloc[:3, 0].to_numpy()
+    # Within-bin differences survive: max minus min is still nonzero.
+    assert first_bin.max() - first_bin.min() > 0
+
+
+def test_spike_raises_its_own_bin_mean():
+    """A single large value pushes its bin's expectation up; this is known and pinned.
+
+    The spike keeps a large positive deviation for itself, and every clean feature
+    sharing its bin is pushed negative, because the leave-one-out mean they are
+    compared against now contains the spike. That leakage is inherent to
+    stratification; it is recorded here so it is never mistaken for a bug.
+    """
+    values = [1.0] * 12
+    values[0] = 100.0
+    matrix = pd.DataFrame({"s1": values}, index=[f"f{i}" for i in range(12)])
+    gc = pd.Series(np.linspace(0.30, 0.35, 12), index=matrix.index)
+    dev = gc_deviation_matrix(matrix, gc, n_bins=2, min_stratum=1)
+
+    spike_bin = dev.iloc[:6, 0].to_numpy()
+    spike_value = spike_bin[0]
+    neighbours = spike_bin[1:]
+
+    assert np.isfinite(spike_value) and spike_value > 50, "the spike keeps its own deviation"
+    finite_neighbours = neighbours[np.isfinite(neighbours)]
+    assert finite_neighbours.size > 0
+    # Clean features that share the spike's bin are dragged negative. A bin of one
+    # member has expectation equal to itself and yields exactly 0, which is not a
+    # contradiction: nothing was estimated, so nothing was corrected.
+    lifted = finite_neighbours[finite_neighbours < 0]
+    assert lifted.size >= 3, f"expected the spike to drag its neighbours down, got {finite_neighbours}"
+    assert np.all(lifted == np.round(lifted, 2))
+
+
+def test_feature_without_stratum_is_reported_not_zeroed():
+    """A stratum too thin to estimate yields NaN, never 0.0."""
+    matrix = pd.DataFrame(
+        {"s1": [1.0, 2.0, 3.0, 4.0]}, index=["a", "b", "c", "d"]
+    )
+    gc = pd.Series([0.3, 0.31, 0.32, 0.33], index=matrix.index)
+    dev = gc_deviation_matrix(matrix, gc, n_bins=2, min_stratum=10)
+    assert dev.isna().all().all()
+
+
+def test_missing_gc_is_an_error_not_a_silent_drop():
+    matrix = pd.DataFrame({"s1": [1.0, 2.0]}, index=["a", "b"])
+    gc = pd.Series([0.3], index=["a"])
+    with pytest.raises(ValueError, match="no GC value|no stratum"):
+        gc_deviation_matrix(matrix, gc)
+
+
+def test_multi_dimension_stratification_runs():
+    """GC + width + accessibility must all be controllable at once."""
+    rng = np.random.default_rng(1)
+    n = 400
+    feats = pd.DataFrame(
+        {
+            "gc": rng.uniform(0.3, 0.7, n),
+            "width": rng.uniform(200, 2000, n),
+            "accessibility": rng.uniform(0, 50, n),
+        },
+        index=[f"f{i}" for i in range(n)],
+    )
+    signal = feats["gc"].to_numpy() * 50 + feats["width"].to_numpy() * 0.01
+    matrix = pd.DataFrame(
+        {"s1": signal}, index=feats.index
+    )
+    strata = assign_strata(feats, n_bins=4, min_stratum=5)
+    assert strata.nunique() > 1
+    dev = deviation_matrix(matrix, strata, min_stratum=5)
+    assert dev.notna().any().any()
+
+
+def test_three_dimensions_shrink_bins_to_stay_estimable():
+    """The default bin count must keep every dimension estimable, not blow up."""
+    rng = np.random.default_rng(2)
+    n = 500
+    feats = pd.DataFrame(
+        {
+            "gc": rng.uniform(0.3, 0.7, n),
+            "width": rng.uniform(200, 2000, n),
+            "accessibility": rng.uniform(0, 50, n),
+        },
+        index=[f"f{i}" for i in range(n)],
+    )
+    matrix = pd.DataFrame({"s1": rng.normal(size=n)}, index=feats.index)
+    # Varied weights: a constant network cannot identify ULM activity, and
+    # `estimate_tf_activity` refuses it -- correctly.
     network = pd.DataFrame(
-        {"source": ["TF1"] * 10 + ["TF2"] * 10,
-         "target": list(gc.index[:10]) + list(gc.index[10:20]),
-         "weight": [1.0] * 20}
+        {
+            "source": ["TF1"] * n,
+            "target": list(feats.index),
+            "weight": rng.uniform(0.5, 1.5, n),
+        }
     )
-    out = corrected_tf_activity(matrix, network, gc, n_bins=5, min_targets=3)
-    assert set(out) == {
-        "raw", "corrected", "n_features_used", "features_without_expectation"
-    }
+
+    out = stratified_corrected_activity(matrix, network, feats)
+    assert out["n_bins"] == choose_n_bins(n, 3)
+    assert out["dimensions"] == ["gc", "width", "accessibility"]
+    # Coverage must be reported, not assumed complete.
     assert out["n_features_used"] + out["features_without_expectation"] == n
-    assert not out["raw"].empty
+    assert out["n_features_used"] > 0

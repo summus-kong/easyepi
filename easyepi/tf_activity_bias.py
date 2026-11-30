@@ -1,51 +1,139 @@
-"""GC-stratified correction for TF activity estimates.
+"""Stratified expectation for feature-level bias correction.
 
 Why this exists
 ---------------
-`estimate_tf_activity` fits decoupler ULM to whatever measurement matrix it is
-given. When that matrix is accessibility, a TF's score partly reflects the GC
-content of its target features rather than anything about the TF: GC-rich regions
-are systematically more accessible, so a TF whose motifs sit in GC-rich features
-looks active regardless of binding.
+`estimate_tf_activity` takes a features x samples matrix and a regulatory
+network. If accessibility correlates with GC content, GC-rich features
+contribute more signal than GC-poor ones *for reasons unrelated to the TF*, and
+the resulting activity score partly measures sequence composition. Removing that
+component before the TF score is formed is the whole point of this module.
 
-The correction belongs at the *feature* level, not the TF level. Each feature gets
-an expected value from its GC stratum, the deviation is taken there, and only then
-is a TF score formed from its targets. Correcting after aggregation would compare
-TF scores against a null that never saw GC.
+What it does, precisely
+-----------------------
+For each feature, the expectation is the mean of the *other* features in its
+stratum, for that sample. The corrected value is observed minus expectation.
 
-This is not chromVAR. chromVAR permutes motif assignment across peaks and builds a
-bias-corrected z-score from those permutations. The correction here is a
-stratification of measured features, which controls GC composition but not motif
-redundancy, and it claims no equivalence.
+Two consequences are inherent to stratification and are not bugs. They are
+pinned by tests so nobody mistakes them for correctness:
+
+1. Only *between-stratum* variation is removed. Two features in the same stratum
+   keep their difference, whatever the underlying driver.
+2. A feature far from its stratum mean raises that stratum's mean, so its
+   neighbours are pushed the other way. A single 100x spike moves its whole bin.
+
+Multi-dimensional strata and the sample-size trap
+-------------------------------------------------
+Stratifying on k dimensions with b bins each gives b**k strata. At b=5 and k=3
+that is 125 strata, and a 500-feature set puts four features in each -- too few
+to estimate a mean, and the correction silently becomes noise. `choose_n_bins`
+therefore shrinks the bin count until each stratum can hold `min_stratum` members,
+and `deviation_matrix` reports how many features ended up without an expectation
+instead of quietly zeroing them.
 """
-from __future__ import annotations
 
-from typing import Any
+from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
-from easyepi.core.stats import benjamini_hochberg
+__all__ = [
+    "assign_strata",
+    "choose_n_bins",
+    "deviation_matrix",
+    "gc_deviation_matrix",
+    "stratified_corrected_activity",
+]
 
 
-def assign_gc_bins(gc_by_feature: pd.Series, n_bins: int = 5) -> pd.Series:
-    """Assign each feature to a GC quantile bin.
+def choose_n_bins(n_features: int, n_dimensions: int, min_stratum: int = 5) -> int:
+    """Largest bin count whose strata still hold ``min_stratum`` members.
 
-    Quantile bins rather than fixed edges: fixed edges leave bins empty whenever
-    the feature GC distribution is narrow, which is the common case for a peak set.
-    Rank ties are broken deterministically so every feature lands in exactly one bin.
+    Solved as b**k <= n / min_stratum, so the answer depends on how many
+    dimensions are being stratified, not on a hardcoded preference. When even
+    b=2 is too fine, 2 is returned anyway and the caller is expected to report
+    the shortage -- forcing b=1 would silently disable stratification.
     """
+    if n_dimensions < 1:
+        raise ValueError("n_dimensions must be at least 1")
+    if min_stratum < 1:
+        raise ValueError("min_stratum must be at least 1")
+    budget = n_features / float(min_stratum)
+    if budget <= 0:
+        return 2
+    b = int(np.floor(budget ** (1.0 / n_dimensions)))
+    return max(2, min(b, 20))
+
+
+def assign_strata(
+    features: pd.DataFrame,
+    n_bins: int = 5,
+    min_stratum: int = 5,
+) -> pd.Series:
+    """Assign each feature row to a stratum, keyed by every column given.
+
+    ``features`` must be a frame whose index identifies features and whose columns
+    are the quantities to control for (typically GC fraction, width, accessibility).
+    Quantile bins are used rather than fixed edges: fixed edges leave bins empty
+    whenever a feature set has a narrow spread, which is the normal case for peaks.
+
+    The returned key is a string so an empty stratum and a zero-valued one cannot
+    be confused.
+    """
+    if features.empty:
+        raise ValueError("features must not be empty")
     if n_bins < 2:
         raise ValueError("n_bins must be at least 2")
-    if gc_by_feature.empty:
-        raise ValueError("gc_by_feature must not be empty")
-    values = gc_by_feature.to_numpy(dtype=float)
+    values = features.to_numpy(dtype=float)
     if not np.isfinite(values).all():
-        raise ValueError("gc_by_feature contains non-finite values")
-    ranks = pd.Series(values).rank(method="first").to_numpy()
-    edges = np.linspace(0, len(ranks), n_bins + 1)
-    labels = np.clip(np.searchsorted(edges, ranks, side="right") - 1, 0, n_bins - 1)
-    return pd.Series(labels.astype(int), index=gc_by_feature.index, name="gc_bin")
+        raise ValueError("features contains non-finite values")
+
+    keys = np.empty((len(features), values.shape[1]), dtype=int)
+    for j in range(values.shape[1]):
+        ranks = pd.Series(values[:, j]).rank(method="first").to_numpy()
+        edges = np.linspace(0, len(ranks), n_bins + 1)
+        keys[:, j] = np.clip(
+            np.searchsorted(edges, ranks, side="right") - 1, 0, n_bins - 1
+        )
+
+    joined = ["|".join(str(int(v)) for v in row) for row in keys]
+    return pd.Series(joined, index=features.index, name="stratum")
+
+
+def deviation_matrix(
+    matrix: pd.DataFrame,
+    strata: pd.Series,
+    min_stratum: int = 5,
+) -> pd.DataFrame:
+    """Observed minus leave-one-out stratum mean, computed per feature.
+
+    ``matrix`` is features x samples. A feature whose stratum has fewer than
+    ``min_stratum`` other members gets ``NaN``: a one-member "expected" value
+    would make the deviation identically zero and read as "no bias", which is the
+    opposite of what an unestimable stratum means.
+    """
+    if matrix.empty:
+        raise ValueError("matrix must not be empty")
+    missing = set(map(str, matrix.index)) - set(map(str, strata.index))
+    if missing:
+        sample = sorted(missing)[:5]
+        raise ValueError(
+            f"{len(missing)} feature(s) in the matrix have no stratum, e.g. {sample}. "
+            "The stratum map must cover every measured feature."
+        )
+
+    lookup = {str(k): s for k, s in strata.items()}
+    keys = np.array([lookup[str(f)] for f in matrix.index])
+
+    observed = matrix.to_numpy(dtype=float)
+    expected = np.full_like(observed, np.nan)
+    for key in np.unique(keys):
+        rows = np.flatnonzero(keys == key)
+        if rows.size < min_stratum + 1:
+            continue
+        block = observed[rows, :]
+        total = block.sum(axis=0, keepdims=True)
+        expected[rows, :] = (total - block) / (rows.size - 1)
+    return pd.DataFrame(observed - expected, index=matrix.index, columns=matrix.columns)
 
 
 def gc_deviation_matrix(
@@ -54,63 +142,48 @@ def gc_deviation_matrix(
     n_bins: int = 5,
     min_stratum: int = 5,
 ) -> pd.DataFrame:
-    """Observed minus GC-stratum expectation, computed per feature.
+    """GC-only correction, kept as the single-dimension case.
 
-    ``matrix`` is features x samples. For each feature the expectation is the mean
-    of the *other* features in its GC bin, for that sample. A feature whose bin has
-    fewer than ``min_stratum`` other members gets ``NaN``: a one-sample "expected"
-    value would make the deviation identically zero and read as "no bias", which is
-    the opposite of what the data says.
+    Retained because it is what 0.8.1 shipped and tested; callers that only have
+    GC content should not have to build a frame.
     """
-    if matrix.empty:
-        raise ValueError("matrix must not be empty")
-    missing = set(matrix.index.astype(str)) - set(gc_by_feature.index.astype(str))
-    if missing:
-        sample = sorted(missing)[:5]
-        raise ValueError(
-            f"{len(missing)} feature(s) in the matrix have no GC value, e.g. {sample}. "
-            "The GC map must cover every measured feature."
-        )
-    gc = gc_by_feature.astype(float)
-    bins = assign_gc_bins(gc, n_bins=n_bins)
-
-    observed = matrix.to_numpy(dtype=float)
-    expected = np.full_like(observed, np.nan)
-    bin_values = bins.to_numpy(dtype=int)
-    for b in range(n_bins):
-        rows = np.flatnonzero(bin_values == b)
-        if rows.size < min_stratum + 1:
-            continue
-        # Leave-one-out mean: sum of the bin minus the feature itself, over n-1.
-        block = observed[rows, :]
-        total = block.sum(axis=0, keepdims=True)
-        expected[rows, :] = (total - block) / (rows.size - 1)
-    return pd.DataFrame(observed - expected, index=matrix.index, columns=matrix.columns)
+    frame = pd.DataFrame({"gc": gc_by_feature.astype(float)})
+    return deviation_matrix(
+        matrix,
+        assign_strata(frame, n_bins=n_bins, min_stratum=min_stratum),
+        min_stratum=min_stratum,
+    )
 
 
-def corrected_tf_activity(
+def stratified_corrected_activity(
     matrix: pd.DataFrame,
     network: pd.DataFrame,
-    gc_by_feature: pd.Series,
-    n_bins: int = 5,
+    features: pd.DataFrame,
+    n_bins: int | None = None,
     min_targets: int = 5,
     min_stratum: int = 5,
-) -> dict[str, Any]:
-    """Run ULM on GC-corrected features and report both the raw and corrected score.
+) -> dict:
+    """Run ULM on stratified-corrected features, reporting raw and corrected scores.
 
-    ``matrix`` is features x samples (normalized accessibility or expression).
-    ``network`` is source/target/weight, the same table `estimate_tf_activity` takes.
-    Returns ``{"raw": frame, "corrected": frame, "n_features_used": int,
-    "features_without_expectation": int}`` so a caller can see how much of the matrix
-    the correction actually covered rather than assuming it covered all of it.
+    ``matrix`` is features x samples. ``network`` is source/target/weight, the same
+    table `estimate_tf_activity` takes. ``features`` holds the columns to control
+    for; every column given is stratified on.
+
+    ``n_bins`` defaults to `choose_n_bins`, which shrinks as more dimensions are
+    controlled so strata do not become too thin to estimate. Passing it explicitly
+    overrides that, and the coverage numbers in the result show whether the choice
+    was wise.
     """
     from easyepi.activity import estimate_tf_activity
 
-    deviation = gc_deviation_matrix(
-        matrix, gc_by_feature, n_bins=n_bins, min_stratum=min_stratum
-    )
+    n_dimensions = features.shape[1]
+    if n_bins is None:
+        n_bins = choose_n_bins(len(matrix), n_dimensions, min_stratum=min_stratum)
+
+    strata = assign_strata(features, n_bins=n_bins, min_stratum=min_stratum)
+    deviation = deviation_matrix(matrix, strata, min_stratum=min_stratum)
     usable = deviation.dropna(how="any")
-    dropped = int(len(deviation) - len(usable))
+
     raw = estimate_tf_activity(matrix, network, min_targets=min_targets)
     corrected = (
         estimate_tf_activity(usable, network, min_targets=min_targets)
@@ -121,5 +194,8 @@ def corrected_tf_activity(
         "raw": raw,
         "corrected": corrected,
         "n_features_used": int(len(usable)),
-        "features_without_expectation": dropped,
+        "features_without_expectation": int(len(deviation) - len(usable)),
+        "n_bins": int(n_bins),
+        "dimensions": list(map(str, features.columns)),
+        "n_strata": int(strata.nunique()),
     }

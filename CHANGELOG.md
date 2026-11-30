@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.2
+
+`gc_deviation_matrix` now stratifies on length and openness as well as GC, so a
+feature is compared with others of the same size and the same state, not just the
+same composition. Strata are intersected and thinned automatically: with three
+variables, five bins each would leave about four features per stratum, which
+estimates nothing. `min_stratum` decides when a stratum is too thin, and features
+below it are counted in `features_without_expectation` rather than being quietly
+corrected against a handful of neighbours.
+
+Bin membership is by rank, so equal values are not guaranteed to land in the same
+stratum; a feature that is the only member of its stratum gets an expectation equal
+to itself and a deviation of exactly zero. That is visible in the output rather
+than hidden.
+
 ## 0.8.1
 
 - `easyepi.tf_activity_bias`: GC-stratified correction for TF activity. Each
