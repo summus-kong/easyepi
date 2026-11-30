@@ -66,16 +66,23 @@ def chromhmm_random_init(n_states: int, n_marks: int, seed: int):
       3. `emissionprobs`: n_states x n_datasets x n_buckets draws, normalised
          **per (state, dataset)** across the buckets
 
-    Step 3 matters and is easy to get wrong. ChromHMM stores a full
-    `[state][dataset][bucket]` table where `buckets = 2**n_marks` enumerates the
-    on/off combination of the marks for that dataset. With one dataset covering
-    all marks, `n_datasets` is 1 and `buckets` is `2**n_marks`; the normalisation
-    therefore runs across 2**n_marks values, not across the marks. Normalising
-    per mark instead produces a different sampling path and a different model.
+    Step 3 is easy to get wrong. `ChromHMM.java:239` fixes `numbuckets = 2`,
+    while `numdatasets` is the number of marks: the table is
+    `[state][dataset][bucket]` and each (state, dataset) pair is normalised over
+    its own two values. With three marks that is 6 draws per state, not 8.
+    Normalising over one dataset of `2**n_marks` buckets consumes a different
+    number of values from `theRandom`, so every later draw shifts.
 
     Returns (probinit, transitions, emissions) where `emissions` is
-    (n_states, n_marks) with P(mark=1), derived from the bucket table by summing
-    over the buckets where that mark is on.
+    (n_states, n_marks) with P(mark=1) taken from bucket 1 of that mark's
+    dataset.
+
+    Not verified to agree with the jar value-for-value. `JavaRandom` below is
+    bit-exact against `java.util.Random`, and this function follows the source
+    line by line, but the jar's `-init random` output at `-r 0` does not equal
+    this function normalised: the jar applies further handling between the draw
+    and the model file. Treat the two initialisations as the same procedure, not
+    as reproducible from each other.
     """
     rng = JavaRandom(seed)
 
@@ -89,22 +96,25 @@ def chromhmm_random_init(n_states: int, n_marks: int, seed: int):
         s = sum(row)
         transitions.append([v / s for v in row])
 
-    n_buckets = 1 << n_marks
-    # bucket index encodes marks 0..n_marks-1 as bits
+    # ChromHMM.java:239  numbuckets = 2  and numdatasets = number of marks.
+    # Each dataset is on/off, so the draw budget is n_states * n_marks * 2
+    # and each (state, dataset) pair is normalised over its own two buckets.
+    n_buckets = 2
     buckets: List[List[float]] = []
     for _state in range(n_states):
-        for _dataset in range(1):                     # single dataset
+        for _dataset in range(n_marks):
             vals = [rng.next_double() for _ in range(n_buckets)]
             s = sum(vals)
             buckets.append([v / s for v in vals])
 
+    # buckets is laid out [state][dataset][bucket] with n_buckets == 2, and
+    # dataset m corresponds to mark m. P(mark on) is bucket 1 of that dataset.
     emissions = []
     for state in range(n_states):
-        row = buckets[state]
         per_mark = []
         for m in range(n_marks):
-            bit = 1 << m
-            per_mark.append(sum(row[b] for b in range(n_buckets) if b & bit))
+            pair = buckets[state * n_marks + m]
+            per_mark.append(pair[1])
         emissions.append(per_mark)
 
     return probinit, transitions, emissions
