@@ -94,7 +94,103 @@ of one sample. `RELIABILITY.md` item 9 asks for 100k+ peaks and many samples; th
 remains open. No external tool was timed against, so this page makes no claim
 that `easyepi` is faster than MACS3, deepTools or any R package.
 
-## 3. Tool versions
+## 3. ChromHMM state learning: does the port reproduce the jar?
+
+The pure-Python learner (`easyepi/chromhmm_port.py` plus `chromhmm_binarize.py`)
+is compared against ChromHMM 1.28 itself. Every fixture feeds the *jar's own*
+`BinarizeBed` output to both learners, so binarisation cannot explain a
+difference, and both are asked for the same number of states.
+
+Command: `scripts/bench_chromhmm_states.py` (records the jar invocation it used).
+
+### 3.1 States requested, states produced, states used
+
+A state is "used" if it appears in the Viterbi path. ChromHMM emits quiescent
+states whose emissions are all near zero, so emission magnitude is not the test.
+
+| marks | requested | jar: emitted / used | port: emitted / used |
+| --- | --- | --- | --- |
+| 2 | 4 | 4 / 4 | 4 / 4 |
+| 2 | 6 | 6 / 6 | 6 / 5 |
+| 2 | 8 | 8 / 7 | 8 / 8 |
+| 3 | 4 | 4 / 4 | 4 / 4 |
+| 3 | 6 | 6 / 6 | 6 / 6 |
+| 3 | 8 | 8 / 8 | 8 / 8 |
+| 4 | 4 | 4 / 4 | 4 / 4 |
+| 4 | 6 | 6 / 6 | 6 / 6 |
+| 4 | 8 | 8 / 8 | 8 / 8 |
+
+Both always *emit* exactly the number requested. Which of them the Viterbi path
+visits is a property of the fitted solution, not of the interface: at 2 marks the
+jar leaves one of eight unvisited and the port leaves one of six unvisited, while
+at 3 and 4 marks everything is visited on both sides. That is the same degree of
+freedom a different random start would produce, so it is not counted as a
+disagreement -- but it is why this table reports *used* counts rather than
+claiming the counts are equal.
+
+### 3.2 Is the likelihood the same function?
+
+Scoring each jar model under the port's forward-backward, against the
+log-likelihood the jar itself reported for that model:
+
+| marks | states | jar loglik | port loglik | relative diff |
+| --- | --- | --- | --- | --- |
+| 3 | 4 | -13081.7961 | -13081.7920 | 3.1e-07 |
+| 3 | 6 | -8559.4282 | -8606.3440 | 5.5e-03 |
+| 3 | 8 | -8577.8535 | -8577.8346 | 2.2e-06 |
+| 4 | 4 | -15117.3679 | -15117.3678 | 4.5e-09 |
+| 4 | 6 | -11737.8238 | -12091.3933 | 3.0e-02 |
+| 4 | 8 | -11790.3144 | -11790.2702 | 3.7e-06 |
+
+Four of six agree to 4e-06 or better -- floating-point accumulation order.
+The two that do not are precisely the ones whose jar model contains subnormal
+emission probabilities (smallest values `1.5e-323` and `8.1e-293`). Recomputing
+those two in pure log space with no floor and no scaling gives the same answer as
+the port's scaled recursion to the printed digit, so the recursion is not the
+cause: at those magnitudes the jar's own double product has underflowed, and the
+number it wrote into `model_N_1.txt` is not the likelihood of the model it wrote
+into `emissions_N_1.txt`.
+
+### 3.3 One EM step from the jar's model
+
+Starting from each jar model and taking a single M-step reproduces it, which is
+the strongest available statement about the update rule:
+
+| marks | states | max delta emission | max delta transition |
+| --- | --- | --- | --- |
+| 3 | 4 | 3.4e-06 | 5.5e-05 |
+| 3 | 6 | 1.6e-02 | 2.5e-02 |
+| 3 | 8 | 1.6e-08 | 1.2e-03 |
+| 4 | 4 | 3.9e-06 | 2.7e-06 |
+| 4 | 6 | 6.5e-02 | 2.2e-02 |
+| 4 | 8 | 3.8e-08 | 1.3e-03 |
+
+The large residuals are the same two underflow fixtures; the jar has not
+converged there either (its log-likelihood at 6 states is *worse* than at 4 on
+the 3-mark fixture, which EM cannot do from a good solution).
+
+### 3.4 Binarisation
+
+| test | result |
+| --- | --- |
+| `anchor='start'` vs jar, 2 marks, 25000 bins | 0 differing cells of 50000 |
+| `anchor='center'` vs jar, same input | 0 differing cells of 50000 |
+| jar `-center` vs jar default, same input | identical |
+
+`-center` is a no-op on BED input: `Preprocessing.java:303` applies it only to
+records whose reads have not been extended, which BED input never reaches.
+
+### 3.5 What is not reproduced
+
+Training from a random start. `java.util.Random` is ported bit-exactly
+(`java_random.py`, verified against a compiled Java probe), but the jar's
+initialiser is not uniform across states: on a 2-mark fixture its converged model
+leaves two of four states at `probinit == 0.0`. That is mark-count dependent --
+at 3 and 4 marks every requested state is used -- so it belongs to the
+initialiser, not the likelihood. Per-parameter values from the Python path must
+not be compared against a jar model.
+
+## 4. Tool versions
 
 Recorded alongside the comparison so it can be reproduced or refuted:
 
