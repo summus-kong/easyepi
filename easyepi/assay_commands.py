@@ -54,6 +54,22 @@ def _generic_input_metrics(sample: Any) -> dict[str, Any] | None:
     return {"path": str(value), "exists": p.exists(), "size_bytes": p.stat().st_size if p.exists() else None}
 
 
+def _apply_hash_args(run: RunRecorder, args: Any, config: Any) -> None:
+    """Turn --hash-inputs/--hash-outputs into recorder calls.
+
+    Mirrors `_runtime._apply_hash_args`. Duplicated rather than imported to keep
+    the assay path from depending on the project-run path; both are four lines.
+    `config` is annotated `Any` because ProjectConfig is not imported here.
+    """
+    if getattr(args, "hash_inputs", False):
+        mb = int(getattr(args, "hash_limit_mb", 0) or 0)
+        limit = mb * 1024 * 1024 if mb > 0 else None
+        run.note_inputs([row["path"] for row in project_inputs(config)],
+                        limit_bytes=limit)
+    if getattr(args, "hash_outputs", False):
+        run.hash_outputs()
+
+
 def run_assay_qc(args: Any, assay: str) -> int:
     """Run input QC for one assay and write JSON, TSV and optional figures."""
     # The alias commands (`atac-qc`, ...) pass a canonical label, but the value is
@@ -70,6 +86,7 @@ def run_assay_qc(args: Any, assay: str) -> int:
     logger = setup_logging(label, out, verbose=args.verbose, quiet=args.quiet, log_file=args.log_file)
     with RunRecorder(label, out, logger, figure_formats=selected_formats(args)) as run:
         config = _config_from_args(args)
+        _apply_hash_args(run, args, config)
         # Rules must be known before building each payload: the payload carries
         # context (e.g. partial peak coverage) that the verdict needs, and that
         # context is lost if the verdict is recomputed later from assay_qc alone.

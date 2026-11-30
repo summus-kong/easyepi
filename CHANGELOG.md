@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0 - unreleased
+
+### Added
+
+- `--hash-inputs`, `--hash-outputs` and `--hash-limit-mb` on every command that
+  writes a run record. Input SHA-256 and size land in `status.json` under
+  `provenance.inputs`; a file above the limit is recorded as
+  `skipped_too_large` rather than silently omitted.
+- `easyepi qc --hash-inputs` now works. `qc` and twelve other commands build
+  their own `RunRecorder` inside `cli.main` and never reached `prepare_run`, so
+  the flags had no effect on the command most likely to be audited.
+
+### Changed
+
+- `RunRecorder.note_inputs` is honoured on the `cli.main` dispatch path, not
+  only on the project path.
+
 ## 0.7.0 - unreleased
 
 ### Added (`easyepi background`: matched control regions, with the match checked)

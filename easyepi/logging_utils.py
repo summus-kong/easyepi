@@ -81,6 +81,12 @@ class RunRecorder:
         # Filled on demand by `note_external`; see that method.
         self.external_tools: dict[str, dict[str, Any]] = {}
         self._hash_outputs = False
+        # Filled by `note_inputs`. Empty means "the caller did not say", which
+        # `finish` reports as absent rather than as an empty object: a manifest
+        # with `inputs: {}` would read like a run that consumed nothing.
+        self._inputs: list[str] = []
+        self._hash_inputs = False
+        self._input_hash_limit: int | None = None
 
     def write_command(self, argv: Sequence[str] | None = None) -> Path:
         """Record the exact command line for reproducibility."""
@@ -108,6 +114,24 @@ class RunRecorder:
         """
         self._hash_outputs = True
 
+    def note_inputs(self, paths: Sequence[str | Path], *,
+                    limit_bytes: int | None = None) -> None:
+        """Declare the files this run reads, so `finish` can digest them.
+
+        Separate from `hash_outputs` because the two answer different questions:
+        inputs prove what the run *saw*, outputs prove what it *produced*. A
+        reader verifying a published result needs the first and can often skip
+        the second.
+        """
+        self._hash_inputs = True
+        self._input_hash_limit = limit_bytes
+        seen = set(self._inputs)
+        for raw in paths:
+            text = str(raw)
+            if text and text not in seen:
+                seen.add(text)
+                self._inputs.append(text)
+
     def set_metrics(self, **values: Any) -> None:
         """Attach summary metrics written to ``metrics.json`` on finish."""
         self.metrics.update(values)
@@ -123,7 +147,15 @@ class RunRecorder:
                     self.logger.info("Wrote %d figure file(s)", len(figures))
             except Exception as exc:  # Plot export failures must not hide completed analysis results.
                 self.logger.warning("Figure rendering skipped: %s", exc)
-        record = provenance.build(hash_inputs=False)
+        if self._hash_inputs and self._inputs:
+            record = provenance.build(
+                inputs=self._inputs,
+                root=None,
+                hash_inputs=True,
+                limit_bytes=self._input_hash_limit,
+            )
+        else:
+            record = provenance.build(hash_inputs=False)
         if self.external_tools:
             record["external_tools"] = self.external_tools
         if self._hash_outputs:

@@ -539,6 +539,15 @@ def build_parser() -> argparse.ArgumentParser:
                            "files; each sample becomes <stem>. Saves listing every "
                            "file by hand")
     p_qc.add_argument("--out", required=True, help="path of the JSON report to write; the parent directory must already exist")
+    # Off by default: hashing a cohort of BAMs is real IO, and a reader who wants
+    # reproducibility asks for it explicitly. --hash-limit-mb keeps one huge file
+    # from stalling the run; the manifest records it as skipped_too_large.
+    p_qc.add_argument("--hash-inputs", action="store_true", dest="hash_inputs",
+                      help="record a SHA-256 for every input file in status.json")
+    p_qc.add_argument("--hash-outputs", action="store_true", dest="hash_outputs",
+                      help="record a SHA-256 for every output file in status.json")
+    p_qc.add_argument("--hash-limit-mb", type=int, default=4096, dest="hash_limit_mb",
+                      help="skip hashing files larger than this many MB (default 4096)")
     # Assay is optional: when omitted the command stays a generic BAM summary.
     # The choices are listed so `--help` shows them and argparse rejects a typo,
     # which is what used to produce a report with an empty assay_qc.
@@ -1211,6 +1220,33 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _apply_hash_args(run, args) -> None:
+    """Turn --hash-inputs/--hash-outputs into recorder calls for cli.main.
+
+    Inputs are collected from the raw command-line arguments rather than from a
+    ProjectConfig: cli.main runs before any project is loaded, and several of the
+    commands dispatched here never build one. Unannotated because cli.py does not
+    import typing.
+    """
+    if not getattr(args, "hash_inputs", False) and not getattr(args, "hash_outputs", False):
+        return
+    mb = int(getattr(args, "hash_limit_mb", 0) or 0)
+    limit = mb * 1024 * 1024 if mb > 0 else None
+    if getattr(args, "hash_inputs", False):
+        paths = []
+        for key in ("bam", "bigwig", "peak", "genome", "annotation",
+                    "motif_database", "tss", "blacklist"):
+            value = getattr(args, key, None)
+            if isinstance(value, (list, tuple)):
+                paths.extend(str(v) for v in value if v)
+            elif value:
+                paths.append(str(value))
+        if paths:
+            run.note_inputs(paths, limit_bytes=limit)
+    if getattr(args, "hash_outputs", False):
+        run.hash_outputs()
+
+
 def main(argv=None) -> int:
     """Parse arguments, open the run record and dispatch to the selected module."""
     parser = build_parser()
@@ -1229,6 +1265,7 @@ def main(argv=None) -> int:
             logger = setup_logging(args.module, directory, verbose=getattr(args,"verbose",False),
                                    quiet=getattr(args,"quiet",False), log_file=getattr(args,"log_file",None))
             with RunRecorder(args.module, directory, logger, render_figures=False) as run:
+                _apply_hash_args(run, args)
                 result = args.func(args)
                 # Modules that build a summary return a dict; scalar modules
                 # still return an exit code. Record the dict instead of letting
