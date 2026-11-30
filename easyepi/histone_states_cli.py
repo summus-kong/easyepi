@@ -172,14 +172,14 @@ def run_histone_states(args) -> int:
     for name, path in marks.items():
         is_graph = _looks_like_bedgraph(path)
         if args.binarize == "peaks" and not is_graph:
-            # ChromHMM's BinarizeBed -peaks: one bin per interval, at the anchor.
+            # ChromHMM's BinarizeBed -peaks: every bin the interval covers.
             from easyepi.chromhmm_binarize import binarize_peaks
 
             track = binarize_peaks([path], chrom, n_bins, resolution, anchor=anchor)
             binarise_info[name] = {
-                "mode": "peaks-anchored", "n_on": int(track.sum()),
+                "mode": "peaks-coverage", "n_on": int(track.sum()),
                 "anchor": anchor,
-                "note": "one bin per interval, matching ChromHMM BinarizeBed",
+                "note": "every bin the interval covers, matching ChromHMM BinarizeBed -peaks",
             }
         else:
             values = _read_signal_per_bin(path, chrom, n_bins, resolution,

@@ -1,31 +1,32 @@
-"""Correct the peaks-mode binariser: ChromHMM anchors, it does not span.
+"""Binarise BED intervals the way ChromHMM's ``BinarizeBed -peaks`` does.
 
-Measured, not guessed. With a single 4000-5600 interval and -b 200 the JAR emits
-exactly one 1, at bin 20 = 4000//200. A 4000-20000 interval likewise emits one 1
-at bin 20 by default and bin 59 with -center, which is 12000//200.
+Measured against the JAR, one interval at a time, with ``-b 200`` on a 5 Mb
+chromosome. Every probe below prints the full set of marked bins, not just the
+first one -- an earlier version of this module read only ``flatnonzero(...)[0]``,
+saw ``20`` for a 4000-20000 interval, and concluded the JAR marked a single bin.
+It marks sixteen thousand bases' worth:
 
-So `BinarizeBed` in peaks mode marks the bin containing the anchor point and
-ignores `end` entirely. Reporting every overlapped bin (what this module used to
-do) is a different, more permissive binarisation: on the reference run it turned
-400 peaks into 2650 ones where the JAR produces 396.
+    4000-20000  -> bins 20..99   (80 bins; 4000//200=20, 19999//200=99)
+    4000-5600   -> bins 20..27   ( 8 bins; 5599//200=27)
+       0-1000   -> bins  0..4    ( 5 bins;  999//200=4)
+    4199-4200   -> bin  20       ( 1 bin)
 
-The anchor is the bin whose centre is nearest the interval start, i.e. the start
-is rounded rather than floored. Probing the JAR with one interval at a time and
--b 200:
+So the rule is interval coverage: mark every bin the half-open interval
+``[start, end)`` touches, i.e. ``start // binsize`` through ``(end - 1) // binsize``
+inclusive. ``end`` participates; nothing is anchored to a single point.
 
-    start 26650 -> bin 133      (26650+100)//200 = 133
-    start 26700 -> bin 134      (26700+100)//200 = 134
-    start 26799 -> bin 134      (26799+100)//200 = 134
-    start 26800 -> bin 134      (26800+100)//200 = 134
+``-center`` changes nothing for BED input: the same four probes give identical
+output with and without the flag. The Java source applies it only in the branch
+that handles reads which have not been extended yet (``Preprocessing.java:303``),
+which BED input never reaches. ``anchor="center"`` is therefore kept as an alias
+for ``"start"`` so a caller can mirror a JAR command line; ``anchor="start"`` and
+``anchor="center"`` are the only useful values, and both mean coverage.
 
-so the rule is (start + binsize//2) // binsize. Flooring the start instead, which
-is the obvious reading of the source and what this module used to do, misplaces
-every interval whose start lies in the second half of a bin.
-
-Anchor modes:
-    start  (default)   (start + binsize//2) // binsize
-    center (-center)   (start + end) // 2, then rounded the same way
-    end                (end - 1 + binsize//2) // binsize
+History worth knowing: commit 538a8e0 replaced this coverage rule with a
+single-anchor rule on the strength of the misread probe described above. That was
+a regression -- on 400 random 200-2000 bp intervals the JAR marks 2470 bins where
+the anchored version marked 394. Narrow peaks hid it, because a 200 bp interval
+covers one bin either way.
 """
 from __future__ import annotations
 
@@ -70,20 +71,10 @@ def binarize_peaks(peak_paths: Sequence, chrom: str, n_bins: int,
                     start, end = int(f[1]), int(f[2])
                 except ValueError:
                     continue
-                if anchor == "start":
-                    pos = start
-                    # nearest bin centre, probed against the JAR (see module docstring)
-                    b = (pos + resolution // 2) // resolution
-                elif anchor == "center":
-                    # The JAR's -center does NOT round: midpoint 12000 with -b 200
-                    # lands in bin 59, which is (mid - 1) // resolution. That -1 is
-                    # the same off-by-one ChromHMM uses for interval ends
-                    # (`end - noffsetright` with noffsetright defaulting to 1).
-                    pos = (start + end) // 2
-                    b = (pos - 1) // resolution if pos > 0 else 0
-                else:
-                    pos = max(start, end - 1)
-                    b = (pos + resolution // 2) // resolution
-                if 0 <= b < n_bins:
-                    track[b] = True
+                # Interval coverage, exactly as the JAR does it. `-center` is a
+                # no-op on BED input, so `center` and `start` share a branch.
+                lo = max(0, start // resolution)
+                hi = min(n_bins - 1, (end - 1) // resolution)
+                if hi >= lo:
+                    track[lo:hi + 1] = True
     return track.astype(np.int8)

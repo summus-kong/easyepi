@@ -76,38 +76,53 @@ def _write_bed(path, intervals):
                     encoding="utf-8")
 
 
-def test_binarize_rounds_the_start_to_the_nearest_bin(tmp_path):
-    """Probed against the JAR one interval at a time, -b 200.
+def test_binarize_covers_every_touched_bin(tmp_path):
+    """Peaks mode marks interval coverage, not a single anchor bin.
 
-    The JAR placed 26650 in bin 133 and 26700 in bin 134, so the anchor is the
-    nearest bin centre, i.e. (start + binsize//2) // binsize. Flooring the start
-    instead misplaces every interval in the second half of a bin.
+    This is the assertion whose absence let commit 538a8e0 regress. Probes against
+    the JAR, printing the whole set of marked bins rather than just the first:
+
+        4000-20000 -> 20..99   (80 bins)
+        4000-5600  -> 20..27   ( 8 bins)
+           0-1000  ->  0..4    ( 5 bins)
+        4199-4200  -> 20       ( 1 bin)
+
+    The numbers below are computed from `start // b` and `(end - 1) // b`, not from
+    the function under test.
     """
-    bed = tmp_path / "a.bed"
-    bins = 25000
-    cases = {26650: 133, 26700: 134, 26799: 134, 26800: 134}
-    for start, expected in cases.items():
-        _write_bed(bed, [(start, start + 1200)])
-        track = binarize_peaks([bed], "chr1", bins, 200)
-        assert list(np.where(track == 1)[0]) == [expected], \
-            f"start {start} should anchor to bin {expected}"
+    b = 200
+    for start, end in [(4000, 20000), (4000, 5600), (0, 1000), (4199, 4200)]:
+        bed = tmp_path / "cov.bed"
+        _write_bed(bed, [(start, end)])
+        track = binarize_peaks([bed], "chr1", 25000, b)
+        expected = list(range(start // b, (end - 1) // b + 1))
+        assert list(np.where(track == 1)[0]) == expected, (
+            f"{start}-{end} should cover bins {expected[0]}..{expected[-1]}")
 
 
-def test_binarize_marks_one_bin_per_interval_regardless_of_width(tmp_path):
-    """A 16000 bp interval still marks exactly one bin in the JAR."""
-    bed = tmp_path / "a.bed"
+def test_binarize_does_not_collapse_a_long_interval_to_one_bin(tmp_path):
+    """A wide interval must cost more than one bin; the anchored version said 1."""
+    bed = tmp_path / "wide.bed"
     _write_bed(bed, [(4000, 20000)])
     track = binarize_peaks([bed], "chr1", 25000, 200)
-    assert int(track.sum()) == 1
-    assert int(np.where(track == 1)[0][0]) == 20
+    assert int(track.sum()) == 80, (
+        "4000-20000 spans 80 bins at b=200; marking one would be the 538a8e0 "
+        "regression")
 
 
-def test_binarize_center_uses_the_midpoint(tmp_path):
-    """With -center the JAR marked bin 59 for an interval spanning 4000-20000."""
-    bed = tmp_path / "a.bed"
-    _write_bed(bed, [(4000, 20000)])
-    track = binarize_peaks([bed], "chr1", 25000, 200, anchor="center")
-    assert list(np.where(track == 1)[0]) == [59]
+def test_binarize_center_is_a_no_op_on_bed_input(tmp_path):
+    """`-center` never reaches the BED branch in the JAR, so it must change nothing.
+
+    Four intervals, compared as full bin sets. A midpoint rule would move all four;
+    the JAR moves none, which is why `center` is an alias for `start`.
+    """
+    for start, end in [(4000, 20000), (4000, 5600), (0, 1000), (100, 900)]:
+        bed = tmp_path / "c.bed"
+        _write_bed(bed, [(start, end)])
+        centered = binarize_peaks([bed], "chr1", 25000, 200, anchor="center")
+        plain = binarize_peaks([bed], "chr1", 25000, 200, anchor="start")
+        assert np.array_equal(centered, plain), (
+            f"{start}-{end}: -center must not move a BED interval")
 
 
 def test_binarize_reads_gzip(tmp_path):
@@ -115,7 +130,8 @@ def test_binarize_reads_gzip(tmp_path):
     with gzip.open(bed, "wt", encoding="utf-8") as fh:
         fh.write("chr1\t4000\t5600\t.\t0\t+\n")
     track = binarize_peaks([bed], "chr1", 25000, 200)
-    assert list(np.where(track == 1)[0]) == [20]
+    assert list(np.where(track == 1)[0]) == list(range(20, 28)), (
+        "4000-5600 covers bins 20..27; gzip must not change the answer")
 
 
 def test_binarize_skips_other_chromosomes_and_headers(tmp_path):
@@ -124,7 +140,8 @@ def test_binarize_skips_other_chromosomes_and_headers(tmp_path):
                    "chr2\t4000\t5600\t.\t0\t+\n"
                    "chr1\t4000\t5600\t.\t0\t+\n", encoding="utf-8")
     track = binarize_peaks([bed], "chr1", 25000, 200)
-    assert int(track.sum()) == 1
+    assert list(np.where(track == 1)[0]) == list(range(20, 28)), (
+        "only the chr1 interval counts; the header and chr2 must be skipped")
 
 
 def test_binarize_rejects_unknown_anchor(tmp_path):
