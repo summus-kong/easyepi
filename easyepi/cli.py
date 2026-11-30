@@ -995,7 +995,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_hs.add_argument("--states", type=int, default=6,
                        help="number of chromatin states to learn (default 6)")
     p_hs.add_argument("--binarize", choices=["poisson", "peaks"], default="poisson",
-                      help="how marks become presence calls: poisson (thresholded counts) or peaks (use the peak file); default poisson")
+                      help="how marks become presence calls: poisson (thresholded bedGraph values) or peaks (BED: one bin per interval at --binarize-anchor, matching ChromHMM BinarizeBed; bedGraph: every overlapped bin); default poisson")
     p_hs.add_argument("--poisson-cutoff", type=float, nargs="+", default=[0.99],
                       help="one Poisson tail probability per mark, or a single value reused for all marks (default 0.99)",
                       dest="poisson_cutoff")

@@ -144,6 +144,51 @@ def write_api_pages() -> list[Path]:
 #: `gen_docs.py` stays the single writer: a hand-edited page would be overwritten.
 COMMAND_NOTES = {
 
+    "histone-states": "\n".join([
+        "## Choosing a learner",
+        "",
+        "`--backend hmmlearn` (default) fits `hmmlearn.CategoricalHMM` to a base-2",
+        "encoded observation. It is the original path and its outputs are",
+        "unchanged.",
+        "",
+        "`--backend chromhmm-python` runs a port of ChromHMM's own Baum-Welch,",
+        "taken from the authors' source. Its `BinarizeBed` reproduction is",
+        "bit-identical to the Java jar, and one EM step started from a jar model",
+        "moves emissions by 1.7e-04. It is **not** numerically identical end to",
+        "end: training from a random start lands at a different local optimum",
+        "(-4062.10 against the jar's -4063.17 on the reference run). Parameters",
+        "from the two backends are therefore not comparable, and a model from",
+        "this path must not be diffed against a jar model.",
+        "",
+        "## `--binarize peaks` and input shape",
+        "",
+        "`peaks` mode behaves differently for the two input kinds, and the kind is",
+        "detected rather than declared:",
+        "",
+        "- **BED** (4th column is not a number, or fewer than 4 columns): one bin",
+        "  per interval, at the anchor point. This is ChromHMM's `BinarizeBed`",
+        "  rule, verified against the jar (400 peaks -> 396 bins). A 1200 bp peak",
+        "  at 200 bp resolution marks one bin, not seven.",
+        "- **bedGraph** (4th column parses as a number): the value is folded onto",
+        "  every bin the interval overlaps, which is the only sensible reading of",
+        "  a continuous track.",
+        "",
+        "`states.json` records which rule ran as `binarisation.<mark>.mode`,",
+        "either `peaks-anchored` or `peaks-folded`, with a note.",
+        "",
+        "## Options that only affect `chromhmm-python`",
+        "",
+        "`--convergediff` is ChromHMM's `-d` (absolute log-likelihood change that",
+        "stops EM; default 0.001, negative disables early stopping).",
+        "`--zero-transition-power` is `-z` (transitions below 10**-P are zeroed,",
+        "diagonal exempt; default 8). `--binarize-anchor` picks the anchor point",
+        "for BED input; `start` matches the jar.",
+        "",
+        "`--n-init` does not apply to `chromhmm-python`: that backend has a single",
+        "deterministic start drawn from `java.util.Random(seed)`, matching",
+        "`LearnModel -init random`.",
+    ]),
+
     "diff": "\n".join([
         "## Choosing a method",
         "",
@@ -278,7 +323,7 @@ def write_command_pages(parser) -> list[Path]:
     wanted = ["bam2bw", "qc", "peaks", "annotate", "tf-annotate", "dmr",
               "diff", "timecourse", "concordance",
               "nucleosome", "nucleosome-positioning",
-              "differential-peaks", "viz"]
+              "differential-peaks", "viz", "histone-states"]
     written = []
     (DOCS / "commands").mkdir(parents=True, exist_ok=True)
     for name in wanted:

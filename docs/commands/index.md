@@ -1,6 +1,6 @@
 # Commands
 
-`easyepi` exposes 30 subcommands. Each one reads files and writes
+`easyepi` exposes 31 subcommands. Each one reads files and writes
 files; none requires another to have run first.
 
 | Command | Purpose |
@@ -13,6 +13,7 @@ files; none requires another to have run first.
 | `peaks` | show this help message and exit |
 | `annotate` | show this help message and exit |
 | `motifs` | show this help message and exit |
+| `background` | show this help message and exit |
 | `footprint` | show this help message and exit |
 | `tf-annotate` | show this help message and exit |
 | `nucleosome` | show this help message and exit |
