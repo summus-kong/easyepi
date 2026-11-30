@@ -27,8 +27,22 @@ repo=$(git rev-parse --show-toplevel 2>/dev/null)
 cd "$repo"
 
 # The interpreter is taken from the execution context, not guessed here.
-PY=${EASYEPI_PYTHON:-$(command -v python3 || command -v python)}
-[ -n "$PY" ] || { echo "no python3 on PATH; set EASYEPI_PYTHON"; exit 2; }
+# Pick an interpreter that can actually import the package. `python3` on PATH is
+# often the system 3.6, which cannot; the package lives in a conda env whose
+# interpreter the caller knows about.
+if [ -n "${EASYEPI_PYTHON:-}" ]; then
+  PY=$EASYEPI_PYTHON
+else
+  PY=
+  # Candidates in order: whatever imports this checkout, then any env python.
+  for pth in $(command -v python3 2>/dev/null) \
+             $(command -v python 2>/dev/null) \
+             /data1/GaoLab/houoweibo/soft/micromamba/root/envs/*/bin/python; do
+    [ -x "$pth" ] || continue
+    if "$pth" -c "import easyepi" >/dev/null 2>&1; then PY=$pth; break; fi
+  done
+fi
+[ -n "$PY" ] || { echo "no interpreter can import easyepi; set EASYEPI_PYTHON"; exit 2; }
 
 echo "repository: $repo"
 echo "interpreter: $PY"
