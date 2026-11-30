@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.1
+
+- `easyepi.tf_activity_bias`: GC-stratified correction for TF activity. Each
+  feature is compared with the leave-one-out mean of its GC quantile bin before
+  a TF score is formed, so GC-driven accessibility no longer reads as activity.
+  `corrected_tf_activity` returns both the raw and corrected frames plus how many
+  features received an expectation, because bins too thin to estimate are
+  reported as `NaN` rather than as zero deviation.
+
+  The limits are part of the contract and covered by tests: only the between-bin
+  component of GC is removed, and a large spike raises its own bin's mean, so it
+  leaks into its neighbours. This is not chromVAR and claims no equivalence.
+
 ## 0.8.0 - unreleased
 
 ### Added
