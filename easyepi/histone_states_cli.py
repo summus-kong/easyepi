@@ -67,6 +67,56 @@ def _module_version(name: str) -> str | None:
         return None
 
 
+def _learn_chromhmm_python(matrix: np.ndarray, mark_names: list[str], args):
+    """Fit the ChromHMM port and return it in the shape the rest of the CLI expects.
+
+    `hs.segment` and `hs.state_summary` were written against the hmmlearn state
+    dict, which carries `model.transmat_`. The port returns plain arrays, so this
+    adapter supplies a minimal object with that attribute rather than duplicating
+    the segmentation code.
+    """
+    from easyepi.chromhmm_learn import learn_states_chromhmm
+    from easyepi.chromhmm_port import viterbi
+
+    port = learn_states_chromhmm(
+        matrix, int(args.states), seed=int(args.seed),
+        max_iter=int(args.max_iter),
+        convergediff=float(getattr(args, "convergediff", 0.001)),
+        zero_transition_power=int(getattr(args, "zero_transition_power", 8)),
+    )
+
+    class _Fitted:
+        """Minimal stand-in for an hmmlearn model.
+
+        `predict` deliberately ignores its argument: the caller passes the base-2
+        encoding, which is only meaningful for hmmlearn's categorical emissions.
+        The port's emissions are per mark, so Viterbi runs on the original matrix
+        captured here.
+        """
+
+        def __init__(self, transmat, probinit, emissions, marks):
+            self.transmat_ = transmat
+            self.startprob_ = probinit
+            self.emissionprob_ = emissions
+            self._marks = marks
+
+        def predict(self, _ignored=None):
+            return viterbi(self._marks, self.startprob_, self.transmat_,
+                           self.emissionprob_)
+
+    return {
+        "backend": "chromhmm-python",
+        "model": _Fitted(port["transitions"], port["probinit"],
+                         port["emissions"], matrix),
+        "emissions": port["emissions"],
+        "loglik": port["loglik"],
+        "fitted_on": int(matrix.shape[0]),
+        "iterations": port["iterations"],
+        "converged": port["converged"],
+        "probinit": port["probinit"],
+    }
+
+
 def run_histone_states(args) -> int:
     """Binarize -> LearnModel -> MakeSegmentation -> Annotate."""
     from easyepi import histone_states as hs
@@ -113,10 +163,15 @@ def run_histone_states(args) -> int:
                          "raise --poisson-cutoff or use --binarize peaks")
 
     # ---- 2. LearnModel ----------------------------------------------------
-    state = hs.learn_states(matrix, int(args.states), seed=int(args.seed),
-                            max_iter=int(args.max_iter),
-                            n_init=int(getattr(args, "n_init", 8) or 8))
-    emissions = hs.emission_probabilities(state)
+    backend = getattr(args, "backend", "hmmlearn")
+    if backend == "chromhmm-python":
+        state = _learn_chromhmm_python(matrix, mark_names, args)
+        emissions = state["emissions"]
+    else:
+        state = hs.learn_states(matrix, int(args.states), seed=int(args.seed),
+                                max_iter=int(args.max_iter),
+                                n_init=int(getattr(args, "n_init", 8) or 8))
+        emissions = hs.emission_probabilities(state)
 
     # ---- 3. MakeSegmentation ---------------------------------------------
     paths = hs.segment(matrix, state)
@@ -151,6 +206,7 @@ def run_histone_states(args) -> int:
     provenance = {
         "easyepi_version": _version(),
         "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        "backend": backend,
         "hmmlearn_version": _module_version("hmmlearn"),
         "inputs": {name: _digest(path) for name, path in marks},
     }
@@ -165,6 +221,11 @@ def run_histone_states(args) -> int:
         "fitted_on_bins": state["fitted_on"],
         "n_init": state.get("n_init"),
         "loglik": state.get("loglik"),
+        # Both backends report these; hmmlearn's learner does not expose them, so
+        # the key is null rather than absent -- an absent key and a null key mean
+        # different things to anyone diffing two runs.
+        "em_iterations": state.get("iterations"),
+        "em_converged": state.get("converged"),
         "transition": np.round(state["model"].transmat_, 6).tolist(),
         "states": summary,
     }, indent=2), encoding="utf-8")

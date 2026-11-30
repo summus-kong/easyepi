@@ -390,3 +390,42 @@ def _prune_transitions(transitions: np.ndarray, cutoff: float) -> np.ndarray:
     # is a safety net rather than a semantic difference.
     rows[rows == 0] = 1.0
     return out / rows
+
+
+def viterbi(observed: np.ndarray, probinit: np.ndarray,
+            transitions: np.ndarray, emissions: np.ndarray) -> np.ndarray:
+    """Most probable state path, decoded in log space.
+
+    ChromHMM's MakeSegmentation takes the arg-max path through the same
+    alpha recursion used for scoring, with emission products computed per mark
+    (not from a base-2 code). Ties resolve to the lower state index, matching the
+    Java's `>` comparisons.
+
+    Returns an integer array of length T.
+    """
+    observed = np.asarray(observed)
+    T = observed.shape[0]
+    S = probinit.shape[0]
+    if T == 0:
+        return np.zeros(0, dtype=np.int64)
+
+    with np.errstate(divide="ignore"):
+        log_start = np.log(probinit)
+        log_trans = np.log(transitions)
+
+    def log_emit(t):
+        return np.log(np.maximum(_emission_product(emissions, observed[t]),
+                                 EPSILON_EMISSIONS))
+
+    delta = log_start + log_emit(0)
+    back = np.zeros((T, S), dtype=np.int64)
+    for t in range(1, T):
+        cand = delta[:, None] + log_trans          # (from, to)
+        back[t] = np.argmax(cand, axis=0)
+        delta = cand[back[t], np.arange(S)] + log_emit(t)
+
+    path = np.zeros(T, dtype=np.int64)
+    path[-1] = int(np.argmax(delta))
+    for t in range(T - 1, 0, -1):
+        path[t - 1] = back[t, path[t]]
+    return path

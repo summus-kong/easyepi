@@ -1006,6 +1006,28 @@ def build_parser() -> argparse.ArgumentParser:
                            "(default 8)")
     p_hs.add_argument("--seed", type=int, default=0,
                        help="random seed for state initialisation (default 0, so reruns agree)")
+    p_hs.add_argument(
+        "--backend", choices=["hmmlearn", "chromhmm-python"], default="hmmlearn",
+        help="state learner. 'hmmlearn' (default) fits hmmlearn.CategoricalHMM to a "
+             "base-2 encoded observation, the original path; 'chromhmm-python' is a "
+             "port of ChromHMM's own Baum-Welch with bit-identical binarisation. "
+             "They do not give comparable parameters -- read docs/RELIABILITY.md "
+             "before switching mid-project")
+    p_hs.add_argument(
+        "--convergediff", type=float, default=0.001,
+        help="absolute log-likelihood change that stops EM; ChromHMM's -d "
+             "(default 0.001; chromhmm-python only). A negative value disables "
+             "early stopping, matching the jar")
+    p_hs.add_argument(
+        "--zero-transition-power", type=int, default=8,
+        dest="zero_transition_power",
+        help="transitions below 10**-P become zero, diagonal exempt; ChromHMM's -z "
+             "(default 8; chromhmm-python only)")
+    p_hs.add_argument(
+        "--binarize-anchor", choices=["start", "center"], default="start",
+        dest="binarize_anchor",
+        help="anchor point of each interval when --binarize peaks; 'start' matches "
+             "the jar and is bit-identical to it (chromhmm-python only)")
     p_hs.add_argument("--out", required=True,
                    help="directory for the state tables, the segment BED and status.json")
     p_hs.set_defaults(func=_cmd_histone_states)
