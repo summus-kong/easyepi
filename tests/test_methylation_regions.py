@@ -124,13 +124,20 @@ def test_different_chromosomes_never_merge():
     assert set(out["chrom"]) == {"chr1", "chr2"}
 
 
-def test_summary_states_the_independence_limitation():
+def test_summary_states_the_limitation_that_remains():
+    """The independence problem is corrected often enough to no longer be the headline.
+
+    What limits remain are different and must still be stated: the correction
+    assumes equicorrelation, and the candidate sites were selected on the same
+    data, so a region p-value is conditional on that selection.
+    """
     frame = _sites(
         [("chr1", 100 + 10 * i, 110 + 10 * i, 0.001, 0.4) for i in range(4)]
     )
     summary = dmr_summary(call_dmrs(frame, max_gap=500, min_sites=3))
     assert summary["called"] >= 0
-    assert "anti-conservative" in summary["limits"]
+    assert "equicorrelation" in summary["limits"]
+    assert "conditional on that selection" in summary["limits"]
     assert "not equivalent to DSS" in summary["limits"]
 
 
@@ -196,53 +203,161 @@ def test_site_selection_can_use_the_adjusted_column_but_fisher_uses_raw_p():
 
 
 # --- the calibration claim is part of the contract ------------------------
-def test_summary_states_the_measured_anti_conservatism_not_just_the_direction():
-    """`anti-conservative` was qualitative; the result now carries the number.
+def test_summary_reports_the_pooled_rho_and_how_the_null_was_corrected():
+    """The correlation the p-values were corrected with is not optional context.
 
-    Two corrections were built, measured against a null control, and thrown
-    away (reduced degrees of freedom: 0.137 at rho=0 where it must give 0.05;
-    variance rescaling: impossible, the statistic's mean is 2k at every rho).
-    What remains is an honest statement of size, and it must be in the result
-    so a reader does not have to find this module's docstring to learn it.
+    It is the one number that cannot be recovered from the table, so it has to be
+    in the summary; leaving it out makes the p-values uninterpretable.
     """
-    frame = _sites([("chr1", 100 + 10 * i, 110 + 10 * i, 0.001, 0.4) for i in range(4)])
+    frame = _sites(
+        [("chr1", 100 + 10 * i, 110 + 10 * i, 0.001, 0.4) for i in range(4)]
+    )
     summary = dmr_summary(call_dmrs(frame, max_gap=500, min_sites=3))
+    assert "pooled_rho" in summary
+    assert 0.0 <= summary["pooled_rho"] < 1.0
+    assert "Satterthwaite" in summary["null_correction"]
+    assert "exactly Fisher" in summary["null_correction"]
 
-    calibration = summary["calibration"]
-    assert calibration["nominal_region_alpha"] == 0.05
-    measured = calibration["measured_fraction_region_p_below_0.05"]
-    # The control must be the control: independence reproduces the nominal rate.
-    assert measured["rho_0.0"] == pytest.approx(0.05, abs=0.01)
-    # And the cost must be monotone in correlation, or "it grows" is not a claim.
-    ordered = [measured[k] for k in ("rho_0.0", "rho_0.3", "rho_0.6", "rho_0.9")]
+
+def test_summary_carries_the_before_and_after_measurement():
+    """A correction claim is only checkable against the uncorrected number."""
+    frame = _sites(
+        [("chr1", 100 + 10 * i, 110 + 10 * i, 0.001, 0.4) for i in range(4)]
+    )
+    calibration = dmr_summary(call_dmrs(frame, max_gap=500, min_sites=3))["calibration"]
+
+    before = calibration["measured_fraction_region_p_below_0.05_uncorrected"]
+    after = calibration["measured_fraction_region_p_below_0.05_corrected"]
+    # The control must be the control: at rho = 0 both agree with the nominal rate.
+    assert before["k_6_rho_0.0"] == pytest.approx(0.05, abs=0.01)
+    assert after["k_6_rho_0.0"] == pytest.approx(0.05, abs=0.01)
+    # Uncorrected must grow with correlation; corrected must not.
+    ordered = [before[k] for k in ("k_6_rho_0.0", "k_6_rho_0.3",
+                                   "k_6_rho_0.6", "k_6_rho_0.9")]
     assert ordered == sorted(ordered), ordered
-    assert measured["rho_0.6"] > 2.0 * measured["rho_0.0"], measured
+    assert ordered[-1] > 3.0 * ordered[0], ordered
+    for key, value in after.items():
+        assert value == pytest.approx(0.05, abs=0.015), (key, value)
 
 
-def test_summary_says_a_region_is_a_screen_not_a_calibrated_test():
-    """The wording has to survive a reader who only sees metrics.json."""
-    frame = _sites([("chr1", 100 + 10 * i, 110 + 10 * i, 0.001, 0.4) for i in range(4)])
-    limits = dmr_summary(call_dmrs(frame, max_gap=500, min_sites=3))["limits"]
-    assert "2-3x" in limits
-    assert "screen" in limits
-    assert "not equivalent to DSS" in limits
-    # The failed corrections must be named, not quietly forgotten.
-    assert "failed their own null control" in limits
+def test_at_rho_zero_the_correction_is_exactly_fishers_test():
+    """The property every correction must have, and the gate the two failures broke.
 
-
-def test_region_p_is_the_plain_fisher_statistic():
-    """No degrees-of-freedom correction: that was tried and rejected on measurement.
-
-    Pinned because "improving" this line is the obvious-looking change that the
-    calibration control rejects. If someone adds a df correction here, this
-    fails and they have to read why the module docstring says not to.
+    With `pool_rho=0` the scaled chi-square must collapse to `chi2(2k)` exactly.
+    A correction that does not reproduce Fisher under independence is adjusting
+    for something that is not there, and this is how that was caught twice.
     """
     frame = pd.DataFrame({
         "chrom": ["chr1"] * 3, "start": [100, 150, 200], "end": [110, 160, 210],
         "delta_beta": [0.3, 0.3, 0.3], "pvalue": [0.01, 0.02, 0.03],
     })
-    out = call_dmrs(frame, p_column="pvalue", min_sites=3)
-    # Exactly chi2 with 2*k df, no divisor and no rescaling.
+    out = call_dmrs(frame, p_column="pvalue", min_sites=3, pool_rho=0.0)
     assert out.iloc[0]["region_p"] == pytest.approx(
         stats.chi2.sf(-2.0 * np.log([0.01, 0.02, 0.03]).sum(), 2 * 3)
     )
+
+
+def test_the_correction_makes_a_correlated_region_less_significant():
+    """Direction of the effect: more correlation, larger p. Not the other way."""
+    frame = pd.DataFrame({
+        "chrom": ["chr1"] * 3, "start": [100, 150, 200], "end": [110, 160, 210],
+        "delta_beta": [0.3, 0.3, 0.3], "pvalue": [0.01, 0.02, 0.03],
+    })
+    p_uncorrected = call_dmrs(frame, p_column="pvalue", min_sites=3,
+                              pool_rho=0.0).iloc[0]["region_p"]
+    p_corrected = call_dmrs(frame, p_column="pvalue", min_sites=3,
+                            pool_rho=0.8).iloc[0]["region_p"]
+    assert p_corrected > p_uncorrected
+
+
+def _background_frame(rng, *, n_regions=60, n_bg=2000, shift=0.0, rho=0.0):
+    """A frame with `n_regions` candidate runs and `n_bg` non-candidate sites.
+
+    rho is estimated from the background, so the test needs both kinds of site in
+    the same frame: candidates to form regions, background to measure with.
+    """
+    rows = []
+
+    # Background: p > 0.05 so they never merge into a region. Constant positive
+    # direction, because a varying delta_beta would split a run by sign and the
+    # "no region from background" property would then be incidental rather than
+    # guaranteed by the p-value cut.
+    for i in range(n_bg):
+        z = rng.standard_normal() + shift
+        rows.append({
+            "chrom": "chr3", "start": i * 2, "end": i * 2 + 1,
+            # The delta's sign carries the direction, and `_site_statistics`
+            # reconstructs the signed z from it. Writing a constant positive
+            # delta would turn every background statistic positive and the
+            # adjacent products would then all be positive.
+            "delta_beta": 0.01 * np.sign(z),
+            "pvalue": float(min(2.0 * stats.norm.sf(abs(z)), 1.0)),
+        })
+
+    # Candidates: far away on chr2 so no pair of them is a neighbour of the
+    # background, and each run of six is separated by a gap above max_gap.
+    for r in range(n_regions):
+        base = 10_000_000 + r * 10_000
+        for i in range(6):
+            rows.append({
+                "chrom": "chr2", "start": base + 10 * i, "end": base + 10 * i + 1,
+                "delta_beta": 0.3,
+                "pvalue": 1e-4,
+            })
+    return pd.DataFrame(rows)
+
+
+def test_pooled_rho_is_measured_on_the_background_not_on_the_candidates():
+    """Using the candidate sites would read the effect as correlation.
+
+    Candidates are selected for significance and merged by direction, so their
+    statistics share a sign by construction; the uncentred product then reports
+    near-perfect correlation whatever the truth. Measured on a true rho of 0.6,
+    candidates returned 0.960 while the background returned 0.599.
+    """
+    rng = np.random.default_rng(0)
+    frame = _background_frame(rng)
+    out = call_dmrs(frame, p_column="pvalue", min_sites=6)
+    # 60 planted regions, plus occasionally a chance run of six background sites
+    # under the p-value cut -- which is the test working, not failing.
+    assert len(out) >= 60, len(out)
+    # Background is i.i.d. with no correlation to find, so the estimate must be
+    # near zero. This is the mirror of the candidate-based estimate saturating.
+    assert abs(out.attrs["pool_rho"]) < 0.3, out.attrs["pool_rho"]
+
+
+def test_pooled_rho_reads_a_concordant_background_as_correlated():
+    """The upper end: a background whose neighbours agree must register."""
+    rng = np.random.default_rng(1)
+    rows = []
+    for i in range(0, 2000, 6):
+        # One background value per run of six: perfectly concordant neighbours.
+        z = rng.standard_normal()
+        for j in range(6):
+            rows.append({
+                "chrom": "chr1", "start": (i + j) * 2, "end": (i + j) * 2 + 1,
+                "delta_beta": 0.01,
+                "pvalue": float(min(2.0 * stats.norm.sf(abs(z)), 1.0)),
+            })
+    for r in range(60):
+        base = 10_000_000 + r * 10_000
+        for j in range(6):
+            rows.append({
+                "chrom": "chr2", "start": base + 10 * j, "end": base + 10 * j + 1,
+                "delta_beta": 0.3,
+                "pvalue": 1e-4,
+            })
+    out = call_dmrs(pd.DataFrame(rows), p_column="pvalue", min_sites=6)
+    assert out.attrs["pool_rho"] > 0.9, out.attrs["pool_rho"]
+
+
+def test_satterthwaite_scale_collapses_to_fisher_at_zero():
+    from easyepi.methylation_regions import satterthwaite_scale
+
+    a, nu = satterthwaite_scale(0.0, 6)
+    assert (a, nu) == (1.0, 12.0)
+    # And the divisor grows with the square of rho, not linearly.
+    a1, _ = satterthwaite_scale(0.5, 6)
+    a2, _ = satterthwaite_scale(1.0, 6)
+    assert a1 == pytest.approx(1.0 + 5 * 0.25)
+    assert a2 == pytest.approx(6.0)

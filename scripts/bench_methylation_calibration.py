@@ -121,69 +121,70 @@ def site_null(dispersion: float, *, n_per_group: int = 3, coverage: int = 30,
     }
 
 
-def fisher_correlation_cost(*, n_sites: int = 6, trials: int = 4000,
-                            rho: float = 0.6) -> dict:
-    """Fisher on correlated sites. Are the p-values still uniform?
+def fisher_correlation_cost(*, n_sites: int, rho: float, trials: int = 20000,
+                            seed: int = 7) -> dict:
+    """Region-level error rate, uncorrected and Satterthwaite-corrected.
 
     The subtlety that a first attempt gets wrong: to test Fisher's independence
     assumption you must keep every site's *marginal* null correct while adding
     correlation. Adding a shared offset to z-scores does not do that -- it
-    inflates the marginal variance to `1 + offset_var`, so the p-values are no
-    longer uniform and the run measures how many sites beat 0.05, not Fisher's
-    cost. A correlated multivariate normal with unit diagonal does do it: each
-    site is N(0, 1) on its own, so each p is exactly uniform under the null,
-    and only their joint distribution differs from independence.
+    inflates the marginal variance, so the p-values are no longer uniform and the
+    run measures how many sites beat 0.05, not Fisher's cost. A correlated
+    multivariate normal with unit diagonal does do it: each site is N(0, 1) on its
+    own, so each p is exactly uniform under the null, and only their joint
+    distribution differs from independence. ``site_p_below_0.05`` is reported as
+    the control that the marginals really are uniform.
 
-    Reported next to the region result is the per-site fraction below 0.05,
-    which is the control that shows the marginals really are uniform.
-
-    Two corrections were measured here and both are gone from the package: a
-    reduced-degrees-of-freedom rule (0.137 at rho = 0, where it must give 0.05)
-    and a variance rescaling (impossible -- the statistic's mean is 2k at every
-    rho, only its variance grows). Their numbers are in the module docstring;
-    what this script reports is the quantity that survived, the size of the
-    anti-conservatism itself.
+    ``rho`` is estimated by the package's own :func:`estimate_pooled_rho` on the
+    background half of the draw, and the error rate is measured on the other half,
+    so the estimate is not scored on the data that produced it.
     """
     from scipy import stats
 
-    # Equicorrelated: covariance = (1 - rho) I + rho 11'. Unit diagonal by
-    # construction, so every marginal is exactly N(0, 1).
+    from easyepi.methylation_regions import estimate_pooled_rho, satterthwaite_scale
+
     cov = np.full((n_sites, n_sites), rho)
     np.fill_diagonal(cov, 1.0)
-    # A tiny jitter keeps the Cholesky factor well-defined at rho -> 1.
     cov = cov + np.eye(n_sites) * 1e-12
     chol = np.linalg.cholesky(cov)
 
-    rng = np.random.default_rng(SEED + 2)
+    rng = np.random.default_rng(seed)
     z = rng.standard_normal((trials, n_sites)) @ chol.T
     p = 2.0 * stats.norm.sf(np.abs(z))
     stat = -2.0 * np.log(np.clip(p, 1e-300, 1.0)).sum(axis=1)
-    region_ps = stats.chi2.sf(stat, 2 * n_sites)
 
+    half = trials // 2
+    # Pooled rho from one half, error rate on the other: no double dipping.
+    rho_hat = estimate_pooled_rho(z[:half])
+    a, nu = satterthwaite_scale(rho_hat, n_sites)
+
+    uncorrected = stats.chi2.sf(stat[half:], 2 * n_sites)
+    corrected = stats.chi2.sf(stat[half:] / a, nu)
     return {
-        "sites_per_region": n_sites,
+        "k": n_sites,
         "rho": rho,
         "trials": trials,
-        "fraction_region_p_below_0.05": float((region_ps < 0.05).mean()),
-        "expected_if_independent": 0.05,
+        "rho_hat": round(float(rho_hat), 4),
         "site_p_below_0.05": float((p < 0.05).mean()),
         "site_p_is_uniform": bool(abs((p < 0.05).mean() - 0.05) < 0.01),
-        "note": (
-            "marginally unit-variance correlated z, so each site p is exactly "
-            "uniform; only the joint distribution violates Fisher's assumption"
-        ),
+        "fraction_region_p_below_0.05_uncorrected": float((uncorrected < 0.05).mean()),
+        "fraction_region_p_below_0.05_corrected": float((corrected < 0.05).mean()),
+        "expected_if_independent": 0.05,
     }
 
 
-def fisher_independence_control(*, n_sites: int = 6, trials: int = 4000) -> dict:
+def fisher_independence_control(*, n_sites: int = 6, trials: int = 20000) -> dict:
     """rho = 0 must reproduce the nominal 0.05, or the harness itself is wrong.
 
-    A measurement of anti-conservatism is worth nothing without a case where it
-    must come out nominal. This is that case.
+    A calibration number is worth nothing without a case where it must come out
+    nominal. Both the uncorrected and the corrected statistic have to pass here;
+    a correction that does not degrade to Fisher under independence is adjusting
+    for something that is not there.
     """
     result = fisher_correlation_cost(n_sites=n_sites, trials=trials, rho=0.0)
     result["gate_nominal"] = bool(
-        abs(result["fraction_region_p_below_0.05"] - 0.05) < 0.015)
+        abs(result["fraction_region_p_below_0.05_uncorrected"] - 0.05) < 0.015
+        and abs(result["fraction_region_p_below_0.05_corrected"] - 0.05) < 0.02)
     return result
 
 
@@ -201,23 +202,30 @@ def main() -> int:
               f"P(p<0.05)={site['fraction_p_below_0.05']:.4f}  "
               f"n={site['sites_tested']}")
 
-    for rho in (0.0, 0.3, 0.6, 0.9):
-        fish = (fisher_independence_control() if rho == 0.0
-                else fisher_correlation_cost(rho=rho))
-        report["fisher"].append(fish)
-        tag = " (control)" if rho == 0.0 else ""
-        print(f"fisher rho={rho:<4}{tag} "
-              f"region P(p<0.05)={fish['fraction_region_p_below_0.05']:.4f} "
-              f"site P(p<0.05)={fish['site_p_below_0.05']:.4f}"
-              + ("  GATE PASS" if fish.get("gate_nominal") else ""))
+    print(f"\n{'k':>3} {'rho':>5} {'rho_hat':>8} {'uncorrected':>12} {'corrected':>10}")
+    for k in (3, 6, 10):
+        for rho in (0.0, 0.1, 0.3, 0.6, 0.9):
+            fish = fisher_correlation_cost(n_sites=k, rho=rho)
+            report["fisher"].append(fish)
+            print(f"{k:>3} {rho:>5} {fish['rho_hat']:>8.3f} "
+                  f"{fish['fraction_region_p_below_0.05_uncorrected']:>12.4f} "
+                  f"{fish['fraction_region_p_below_0.05_corrected']:>10.4f}")
 
     path = OUT / "calibration.json"
     path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"\nreport: {path}")
-    control_ok = any(f.get("gate_nominal") for f in report["fisher"])
-    if not control_ok:
-        print("FAIL: the rho=0 control did not come out nominal; "
-              "the anti-conservatism numbers below rho>0 are not interpretable")
+    # The control rows are the rho=0 ones, one per k.
+    controls = [f for f in report["fisher"] if f["rho"] == 0.0]
+    gate = all(
+        abs(f["fraction_region_p_below_0.05_uncorrected"] - 0.05) < 0.015
+        and abs(f["fraction_region_p_below_0.05_corrected"] - 0.05) < 0.02
+        for f in controls
+    )
+    print(f"\nrho=0 control: {'PASS' if gate else 'FAIL'} "
+          f"({len(controls)} cells, both statistics must sit at 0.05)")
+    if not gate:
+        print("FAIL: a rho=0 cell is not nominal; the rho>0 numbers are not "
+              "interpretable until this passes")
         return 1
     return 0
 

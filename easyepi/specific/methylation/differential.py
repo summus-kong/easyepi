@@ -40,6 +40,10 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--dmr-alpha", type=float, default=0.05,
         help="FDR used both to select candidate sites and to call a region")
+    parser.add_argument(
+        "--dmr-rho", type=float, default=None,
+        help="within-region correlation for the region null; omitted estimates "
+             "it from the background sites, 0 gives the uncorrected Fisher test")
     args = parser.parse_args(argv)
     config, recorder = prepare_run(args, "METHYLATION-DIFFERENTIAL")
     with recorder as run:
@@ -75,6 +79,7 @@ def main(argv=None) -> int:
                 site_p_cutoff=args.dmr_alpha,
                 region_p_cutoff=args.dmr_alpha,
                 min_sites=args.dmr_min_sites,
+                pool_rho=args.dmr_rho,
             )
             regions.to_csv(out / "methylation_regions.tsv", sep="\t", index=False)
             metrics["dmr"] = dmr_summary(regions)
@@ -87,6 +92,7 @@ def main(argv=None) -> int:
                 "alpha": args.dmr_alpha,
                 "site_selection": SITE_Q_COLUMN,
                 "fisher_input": SITE_P_COLUMN,
+                "pool_rho": args.dmr_rho,
                 "output": str(out / "methylation_regions.tsv"),
             }
             run.logger.info("Wrote methylation_regions.tsv (%d regions)", len(regions))

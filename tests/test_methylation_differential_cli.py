@@ -88,7 +88,11 @@ def test_dmr_writes_a_region_table_and_records_its_parameters(tmp_path):
     assert params["fisher_input"] == "pvalue"
     assert params["max_gap"] == 500 and params["min_sites"] == 3
     assert metrics["dmr"]["correction"] == "BH"
-    assert "anti-conservative" in metrics["dmr"]["limits"]
+    # The correction the run applied has to be visible in the metrics, together
+    # with the correlation it estimated -- neither is recoverable from the table.
+    assert "pooled_rho" in metrics["dmr"]
+    assert "Satterthwaite" in metrics["dmr"]["null_correction"]
+    assert "not equivalent to DSS" in metrics["dmr"]["limits"]
 
 
 def test_the_called_region_covers_the_separated_sites(tmp_path):

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.8.6
+
+- The methylation region test is now calibrated for inter-site correlation
+  instead of only reporting that it is not. Fisher's statistic is referred to a
+  Satterthwaite-scaled chi-square, `chi2.sf(S / a, 2k / a)` with
+  `a = 1 + (k-1) * rho**2`, and the correlation is estimated from the background
+  sites. Measured over 20000 regions per cell with every site's marginal null
+  exactly uniform: the uncorrected rate rises to 0.194 at k=10, rho=0.9, while
+  the corrected rate stays at 0.049-0.053 for every k in {3, 6, 10} and every rho
+  in {0, 0.1, 0.3, 0.6, 0.9}. At rho=0 it is exactly Fisher's `chi2(2k)`.
+- The correlation is measured on the **background**, not on the regions being
+  called. Candidates are selected for significance and merged by direction, so
+  their statistics share a sign and the uncentred product reads that as
+  correlation: measured on a true rho of 0.60 the candidates gave 0.960 and the
+  background 0.599. Using the candidates would have inflated every region's
+  p-value by a factor derived from the effect itself.
+- `call_dmrs` gained `pool_rho`: `None` (default) estimates it, `0.0` gives the
+  uncorrected Fisher test, a number imposes a known correlation.
+  `dmr_summary` reports the value used under `pooled_rho`, and the corrected and
+  uncorrected measured error rates under `calibration`.
+- `estimate_pooled_rho` and `satterthwaite_scale` are exported. Three rejected
+  formulations are documented with the numbers that rejected them: centring the
+  lag-1 autocorrelation (biased by about `-1/(k-1)` under the null, which is what
+  made an earlier version conclude six points carry no information about rho),
+  referring S to `2*k/(1+(k-1)*rho)` degrees of freedom (0.137 at rho=0), and
+  dividing S by `1+(k-1)*rho` (the variance grows with `rho**2`).
+- `scripts/bench_methylation_calibration.py` runs the full grid and exits
+  non-zero unless every `rho = 0` cell is nominal for both statistics.
+
 ## 0.8.5
 
 - The methylation region caller's anti-conservatism is now measured instead of

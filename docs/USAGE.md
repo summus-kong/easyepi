@@ -375,18 +375,24 @@ python -m easyepi.specific.methylation.differential --project replicated_methyla
 
 Three limits are part of the output rather than a footnote, and `metrics.json` carries them under `dmr.limits`:
 
-- **Fisher assumes the member sites are independent.** Neighbouring CpGs are not, and this is measured rather than asserted. `metrics.json` carries `dmr.calibration`, the fraction of regions called under a null where every site's own p-value is exactly uniform and only the correlation differs. Nominal is 0.05; measured it is 0.054 at `rho = 0` (the control), 0.077 at 0.3, 0.122 at 0.6 and 0.160 at 0.9. So a region p-value claims roughly two to three times the nominal error rate at realistic correlation.
-- **It is not a beta-binomial region model.** This is neither DSS nor metilene, and a region p-value from here is not comparable to one from either. Treat a called region as a screen for follow-up, not as calibrated region-level inference.
-- **Which columns were combined is recorded.** Candidates are selected on the site-level `padj`, while Fisher combines the raw `pvalue`; `dmr_parameters` names both, so the convention does not have to be read out of the code. Combining `padj` would correct twice.
+- **Fisher assumes the member sites are independent.** Neighbouring CpGs are not, and this is measured rather than asserted. Uncorrected Fisher reaches nearly four times the nominal region error rate; the null is therefore referred to a Satterthwaite-scaled chi-square, `chi2.sf(S / a, 2k / a)` with `a = 1 + (k-1) * rho**2`, which holds it near 0.05. `metrics.json` carries both rows under `dmr.calibration`, and the correlation used under `dmr.pooled_rho`.
+- **`rho` is measured on the background, not on the regions.** Candidate sites are selected for significance and merged by direction, so their statistics share a sign and the estimate saturates: on a null with a true `rho` of 0.60 the candidates reported 0.960 and the background 0.599. `call_dmrs` uses the background. Pass `--dmr-rho 0` to get the uncorrected test, or a number to impose a known correlation.
+- **It is not a beta-binomial region model.** This is neither DSS nor metilene, and a region p-value from here is not comparable to one from either. Treat a called region as a screen for follow-up.
+- **Which columns were combined is recorded.** Candidates are selected on the site-level `padj`, while Fisher combines the raw `pvalue`; `dmr_parameters` names both. Combining `padj` would correct twice.
 
-Two corrections for the first limit were implemented, measured against the `rho = 0` control, and removed:
+Measured region-level error rate (`scripts/bench_methylation_calibration.py`, 20000 regions per cell, nominal 0.05):
 
-| attempted correction | result at `rho = 0`, which must be 0.05 |
-| --- | --- |
-| refer the statistic to `2 × n_effective` df | 0.137 — worse than doing nothing |
-| rescale the statistic by a variance-inflation factor | impossible: the statistic's mean is `2k` at every `rho`; only its variance grows |
+| k | rho | uncorrected | corrected |
+| --- | --- | --- | --- |
+| 6 | 0.0 | 0.0522 | 0.0522 |
+| 6 | 0.3 | 0.0719 | 0.0490 |
+| 6 | 0.6 | 0.1213 | 0.0526 |
+| 6 | 0.9 | 0.1600 | 0.0529 |
+| 10 | 0.9 | 0.1942 | 0.0524 |
 
-The second row is the reason a rescaling cannot work, and the first is why a per-region effective-site estimate cannot substitute: at six sites per region the correlation cannot be estimated — both the lag-1 autocorrelation of the signed values and the neighbour correlation of their magnitudes stayed near -0.20 whatever the true correlation was. The measurement script is `scripts/bench_methylation_calibration.py`; it exits non-zero if the `rho = 0` control does not come out nominal, so a future attempt has to clear that gate before its numbers mean anything.
+The `rho = 0` rows are the control: both statistics must sit at 0.05 there, and the script exits non-zero if any does not. Three formulations were tried and rejected by that control — centring the lag-1 autocorrelation (biased by `-1/(k-1)` under the null), referring `S` to `2 * k / (1 + (k-1) * rho)` degrees of freedom (0.137), and dividing `S` by `1 + (k-1) * rho` (the variance grows with `rho**2`, so a linear divisor undercorrects). They are recorded in the module docstring so they are not re-derived.
+
+What remains unmodelled: the correction assumes equicorrelation, so it treats CpGs 50 bp apart and 400 bp apart alike; Satterthwaite matches moments rather than the whole tail, leaving about a percentage point of error; and candidate sites are selected on the same data, so a region p-value is conditional on that selection.
 
 Regions that were examined but not called stay in the table with `called = False`, so the file describes what was looked at. `--dmr` is off by default precisely because of the first two limits: run it to look at candidate regions, not to publish them.
 
