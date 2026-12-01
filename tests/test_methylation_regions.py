@@ -193,3 +193,56 @@ def test_site_selection_can_use_the_adjusted_column_but_fisher_uses_raw_p():
     # answer.
     double_corrected = stats.chi2.sf(-2.0 * np.log([0.03, 0.03, 0.03]).sum(), 6)
     assert out.iloc[0]["region_p"] < double_corrected / 3.0
+
+
+# --- the calibration claim is part of the contract ------------------------
+def test_summary_states_the_measured_anti_conservatism_not_just_the_direction():
+    """`anti-conservative` was qualitative; the result now carries the number.
+
+    Two corrections were built, measured against a null control, and thrown
+    away (reduced degrees of freedom: 0.137 at rho=0 where it must give 0.05;
+    variance rescaling: impossible, the statistic's mean is 2k at every rho).
+    What remains is an honest statement of size, and it must be in the result
+    so a reader does not have to find this module's docstring to learn it.
+    """
+    frame = _sites([("chr1", 100 + 10 * i, 110 + 10 * i, 0.001, 0.4) for i in range(4)])
+    summary = dmr_summary(call_dmrs(frame, max_gap=500, min_sites=3))
+
+    calibration = summary["calibration"]
+    assert calibration["nominal_region_alpha"] == 0.05
+    measured = calibration["measured_fraction_region_p_below_0.05"]
+    # The control must be the control: independence reproduces the nominal rate.
+    assert measured["rho_0.0"] == pytest.approx(0.05, abs=0.01)
+    # And the cost must be monotone in correlation, or "it grows" is not a claim.
+    ordered = [measured[k] for k in ("rho_0.0", "rho_0.3", "rho_0.6", "rho_0.9")]
+    assert ordered == sorted(ordered), ordered
+    assert measured["rho_0.6"] > 2.0 * measured["rho_0.0"], measured
+
+
+def test_summary_says_a_region_is_a_screen_not_a_calibrated_test():
+    """The wording has to survive a reader who only sees metrics.json."""
+    frame = _sites([("chr1", 100 + 10 * i, 110 + 10 * i, 0.001, 0.4) for i in range(4)])
+    limits = dmr_summary(call_dmrs(frame, max_gap=500, min_sites=3))["limits"]
+    assert "2-3x" in limits
+    assert "screen" in limits
+    assert "not equivalent to DSS" in limits
+    # The failed corrections must be named, not quietly forgotten.
+    assert "failed their own null control" in limits
+
+
+def test_region_p_is_the_plain_fisher_statistic():
+    """No degrees-of-freedom correction: that was tried and rejected on measurement.
+
+    Pinned because "improving" this line is the obvious-looking change that the
+    calibration control rejects. If someone adds a df correction here, this
+    fails and they have to read why the module docstring says not to.
+    """
+    frame = pd.DataFrame({
+        "chrom": ["chr1"] * 3, "start": [100, 150, 200], "end": [110, 160, 210],
+        "delta_beta": [0.3, 0.3, 0.3], "pvalue": [0.01, 0.02, 0.03],
+    })
+    out = call_dmrs(frame, p_column="pvalue", min_sites=3)
+    # Exactly chi2 with 2*k df, no divisor and no rescaling.
+    assert out.iloc[0]["region_p"] == pytest.approx(
+        stats.chi2.sf(-2.0 * np.log([0.01, 0.02, 0.03]).sum(), 2 * 3)
+    )

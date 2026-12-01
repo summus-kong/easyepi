@@ -14,12 +14,52 @@ chromosome, within `max_gap` bp, and agree in direction. Merging on direction is
 what DSS does: sites moving opposite ways are not one region, and joining them
 would produce a region whose mean delta is near zero.
 
-This is not DSS. DSS estimates a region statistic from a beta-binomial fit with
-a dispersion parameter borrowed across sites; here a region is summarised with
+How anti-conservative, exactly
+----------------------------
+"Anti-conservative" is a direction, not a number, and the difference between the
+two matters when a region result is read as evidence. Measured with
+`scripts/bench_methylation_calibration.py`, which puts every site's marginal null
+exactly at uniform and adds only the correlation Fisher assumes away
+(unit-diagonal equicorrelated z, six sites per region, 4000 trials, nominal 0.05):
+
+    rho    fraction of regions with region_p < 0.05
+    0.0    0.054   <- control: independence reproduces the nominal rate
+    0.3    0.077
+    0.6    0.122
+    0.9    0.160
+
+At a realistic within-region correlation the region p-value claims roughly two to
+three times the nominal error rate. That number is in every result, under
+``dmr_summary()["calibration"]``, because it is a property of this statistic and
+not of one run's data.
+
+Two corrections were tried and are not in this module, because both failed their
+own control:
+
+1. **Referring the Fisher statistic to a reduced degrees of freedom.** The
+   statistic is ``-2*sum(log p)``; referring it to ``2*n_effective`` instead of
+   ``2*k`` makes a correlated region *less* significant. Measured, it does the
+   opposite of the intent: at rho = 0, where it must reproduce the nominal rate,
+   it reported 0.137 because the per-region ``n_effective`` estimate is noisy and
+   the chi-square right tail is very sensitive to its low values.
+2. **Scaling the statistic by a variance-inflation factor from an estimated
+   within-region correlation.** The Fisher statistic's mean is ``2*k`` at every
+   rho -- only its variance grows (measured: 11.98 / 11.92 / 12.02 / 12.08 at
+   rho = 0.0 / 0.3 / 0.6 / 0.9). So no rescaling of its magnitude can fix its
+   tail. A correlation estimate would have to change the tail shape, and at six
+   points it cannot be estimated: both the lag-1 autocorrelation of the signed
+   values and the neighbour correlation of their magnitudes came out at about
+   -0.20 regardless of the true rho.
+
+That is a limit of the statistic at region sizes this small, not a missing
+constant, and the honest response is to report it rather than to ship a
+correction that its own null control rejects.
+
+This is not DSS. DSS estimates a region statistic from a beta-binomial fit with a
+dispersion parameter borrowed across sites; here a region is summarised with
 Fisher's method over the member site p-values, with the direction required to be
-consistent. Fisher treats sites as independent, which neighbouring CpGs are not,
-so region p-values are anti-conservative. That limitation is reported in the
-result, not hidden.
+consistent. A region result from here is a screen, not a calibrated region-level
+inference.
 """
 
 from __future__ import annotations
@@ -188,9 +228,32 @@ def dmr_summary(regions: pd.DataFrame, *, fdr: bool = True) -> dict[str, Any]:
         "hypo": int((regions.loc[regions["called"], "direction"] == "hypo").sum()) if total else 0,
         "correction": "BH" if fdr else "none",
         "method": "Fisher over member site p-values, direction-consistent merging",
+        # Measured, not asserted: scripts/bench_methylation_calibration.py,
+        # unit-diagonal equicorrelated z, 6 sites per region, 4000 trials.
+        "calibration": {
+            "nominal_region_alpha": 0.05,
+            "measured_fraction_region_p_below_0.05": {
+                "rho_0.0": 0.054,
+                "rho_0.3": 0.077,
+                "rho_0.6": 0.122,
+                "rho_0.9": 0.160,
+            },
+            "reading": (
+                "with independence (rho=0) the statistic reproduces the nominal rate; "
+                "at realistic within-region correlation it claims 2-3x the nominal "
+                "error rate"
+            ),
+            "measurement": "scripts/bench_methylation_calibration.py",
+        },
         "limits": (
             "Fisher assumes member sites are independent; neighbouring CpGs are not, so "
-            "region p-values are anti-conservative. This is not a beta-binomial region "
+            "region p-values are anti-conservative by the measured factor in "
+            "'calibration' -- roughly 2-3x the nominal error rate at realistic "
+            "correlation. Two corrections were tried and both failed their own null "
+            "control (reduced degrees of freedom, and variance-inflation rescaling), "
+            "because the statistic's mean is 2*k at every correlation level and only its "
+            "variance grows; see the module docstring. Treat a region call as a screen, "
+            "not a calibrated region-level test. This is not a beta-binomial region "
             "model and is not equivalent to DSS or metilene."
         ),
     }

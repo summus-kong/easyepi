@@ -83,7 +83,7 @@ Historical build, cache and output directories have been removed from the workin
 | `easyepi/integration.py` | Gene-centric integration of normalized BigWig tracks, peaks and RNA result tables. Nearest-TSS links are candidates, not causal regulation. |
 | `easyepi/logging_utils.py` | Shared console panels, optional detailed logs, status records and command provenance. |
 | `easyepi/methylation.py` | Strict zero-based methylation tables, coverage summaries and exploratory two-group site comparisons. |
-| `easyepi/methylation_regions.py` | Merging significant neighbouring sites into regions with Fisher's method, with the independence violation and the missing beta-binomial model stated in every summary. |
+| `easyepi/methylation_regions.py` | Merging significant neighbouring sites into regions with Fisher's method. The independence violation is measured (2-3x the nominal region error rate at realistic correlation) and the number is in every summary; two attempted corrections failed their own null control and are documented as such. |
 | `easyepi/motifs/__init__.py` | PWM parsing and scanning, optional external motif tools and legacy utilities. |
 | `easyepi/motifs/external_tools.py` | Optional external motif-analysis tool backends. |
 | `easyepi/motifs/formats.py` | Motif format layer (L2): HOMER / JASPAR / MEME I/Os and cross-conversion. |

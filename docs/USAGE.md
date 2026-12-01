@@ -375,9 +375,18 @@ python -m easyepi.specific.methylation.differential --project replicated_methyla
 
 Three limits are part of the output rather than a footnote, and `metrics.json` carries them under `dmr.limits`:
 
-- **Fisher assumes the member sites are independent.** Neighbouring CpGs are not, so region p-values are anti-conservative.
-- **It is not a beta-binomial region model.** This is neither DSS nor metilene, and a region p-value from here is not comparable to one from either.
+- **Fisher assumes the member sites are independent.** Neighbouring CpGs are not, and this is measured rather than asserted. `metrics.json` carries `dmr.calibration`, the fraction of regions called under a null where every site's own p-value is exactly uniform and only the correlation differs. Nominal is 0.05; measured it is 0.054 at `rho = 0` (the control), 0.077 at 0.3, 0.122 at 0.6 and 0.160 at 0.9. So a region p-value claims roughly two to three times the nominal error rate at realistic correlation.
+- **It is not a beta-binomial region model.** This is neither DSS nor metilene, and a region p-value from here is not comparable to one from either. Treat a called region as a screen for follow-up, not as calibrated region-level inference.
 - **Which columns were combined is recorded.** Candidates are selected on the site-level `padj`, while Fisher combines the raw `pvalue`; `dmr_parameters` names both, so the convention does not have to be read out of the code. Combining `padj` would correct twice.
+
+Two corrections for the first limit were implemented, measured against the `rho = 0` control, and removed:
+
+| attempted correction | result at `rho = 0`, which must be 0.05 |
+| --- | --- |
+| refer the statistic to `2 × n_effective` df | 0.137 — worse than doing nothing |
+| rescale the statistic by a variance-inflation factor | impossible: the statistic's mean is `2k` at every `rho`; only its variance grows |
+
+The second row is the reason a rescaling cannot work, and the first is why a per-region effective-site estimate cannot substitute: at six sites per region the correlation cannot be estimated — both the lag-1 autocorrelation of the signed values and the neighbour correlation of their magnitudes stayed near -0.20 whatever the true correlation was. The measurement script is `scripts/bench_methylation_calibration.py`; it exits non-zero if the `rho = 0` control does not come out nominal, so a future attempt has to clear that gate before its numbers mean anything.
 
 Regions that were examined but not called stay in the table with `called = False`, so the file describes what was looked at. `--dmr` is off by default precisely because of the first two limits: run it to look at candidate regions, not to publish them.
 

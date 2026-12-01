@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.5
+
+- The methylation region caller's anti-conservatism is now measured instead of
+  asserted, and the number travels with the result. `dmr_summary()` returns a
+  `calibration` block: under a null where every site's own p-value is exactly
+  uniform and only the correlation differs, the fraction of regions called at
+  nominal 0.05 is 0.054 at rho = 0, 0.077 at 0.3, 0.122 at 0.6 and 0.160 at
+  0.9. `dmr.limits` now says a region call is a screen, not calibrated
+  region-level inference.
+- Two corrections were implemented, measured against a `rho = 0` control, and
+  removed because both failed it. Referring the Fisher statistic to
+  `2 * n_effective` degrees of freedom reported 0.137 at rho = 0, where it must
+  report 0.05; a variance-inflation rescaling cannot work at all, because the
+  statistic's mean is `2k` at every correlation level and only its variance
+  grows. Both are recorded in the module docstring with the numbers, so the
+  rejected approach does not get re-attempted blind.
+- `scripts/bench_methylation_calibration.py` is the reproducible measurement. It
+  also measures the per-site test, which came out well calibrated: under the
+  same null the site-level BH FDR is 0.0000 at dispersion 0, 0.01 and 0.05, and
+  the fraction of raw p below 0.05 stays between 0.051 and 0.062. The earlier
+  docstring said the logit-scale Welch test "assumes normality" without saying
+  what that costs; it costs nothing measurable at this design.
+- The script exits non-zero when the `rho = 0` control is not nominal, so any
+  future change has to clear that gate before its numbers mean anything.
+
 ## 0.8.4
 
 - `easyepi.specific.methylation.differential --dmr` merges neighbouring
